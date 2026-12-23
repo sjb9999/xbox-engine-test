@@ -37,6 +37,7 @@
 #include "core/profiling/profiling.h"
 #include "main/main.h"
 
+#include <appmodel.h>
 #include <dxgi1_4.h>
 
 #include <clocale>
@@ -349,13 +350,23 @@ static std::string read_local_flag(const wchar_t *p_name) {
 	if (file == INVALID_HANDLE_VALUE) {
 		return std::string();
 	}
-	char buffer[16] = {};
+	char buffer[256] = {};
 	DWORD read = 0;
 	ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr);
 	CloseHandle(file);
 	std::string text(buffer, read);
 	const size_t end = text.find_first_of(" \r\n\t");
 	return end == std::string::npos ? text : text.substr(0, end);
+}
+
+// Carries the package's version, so that each new package tries Forward+ once more.
+static std::string forward_plus_started() {
+	wchar_t full_name[PACKAGE_FULL_NAME_MAX_LENGTH + 1] = {};
+	UINT32 length = PACKAGE_FULL_NAME_MAX_LENGTH + 1;
+	if (GetCurrentPackageFullName(&length, full_name) != ERROR_SUCCESS) {
+		return "started";
+	}
+	return "started-" + wide_to_utf8(full_name);
 }
 
 static void write_local_flag(const wchar_t *p_name, const char *p_text) {
@@ -388,12 +399,12 @@ static int godot_uwp_main() {
 	// Forward+ never drew its first frames (its marker file is still there).
 	const std::string asked_renderer = read_local_flag(L"renderer.txt");
 	forward_plus = asked_renderer != "mobile";
-	if (forward_plus && asked_renderer != "forward_plus" && read_local_flag(L"forward_plus_trial.txt") == "started") {
+	if (forward_plus && asked_renderer != "forward_plus" && read_local_flag(L"forward_plus_trial.txt") == forward_plus_started()) {
 		boot_log("renderer: the last start with Forward+ did not get going, using Mobile");
 		forward_plus = false;
 	}
 	if (forward_plus) {
-		write_local_flag(L"forward_plus_trial.txt", "started");
+		write_local_flag(L"forward_plus_trial.txt", forward_plus_started().c_str());
 	}
 	boot_log(forward_plus ? "renderer: forward_plus" : "renderer: mobile");
 

@@ -3574,6 +3574,17 @@ void GI::init(SkyRD *p_sky) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
+#ifdef UWP_ENABLED
+	// SDFGI and VoxelGI are left out: one of their shaders crashes the Xbox's shader compiler as the
+	// engine starts. Only the buffers every scene binds are made; the two effects must stay off.
+	voxel_gi_lights = memnew_arr(VoxelGILight, voxel_gi_max_lights);
+	voxel_gi_lights_uniform = RD::get_singleton()->uniform_buffer_create(voxel_gi_max_lights * sizeof(VoxelGILight));
+	sdfgi_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(SDFGIData));
+	default_voxel_gi_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(VoxelGIData) * MAX_VOXEL_GI_INSTANCES);
+	half_resolution = GLOBAL_GET("rendering/global_illumination/gi/use_half_resolution");
+	return;
+#endif
+
 	/* GI */
 
 	{

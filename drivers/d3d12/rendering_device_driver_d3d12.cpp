@@ -4431,6 +4431,18 @@ static uint64_t _graphics_pipeline_key(CD3DX12_PIPELINE_STATE_STREAM1 &p_desc) {
 	return key.hash;
 }
 
+#ifdef UWP_ENABLED
+// The Xbox's own shader compiler (newbe_xs.dll) can crash on a shader. That shader is then refused
+// like any other failure, and the effect is missing, instead of the whole game closing.
+static HRESULT _create_pipeline_guarded(ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC *p_desc, ID3D12PipelineState **r_pso) {
+	__try {
+		return p_device->CreatePipelineState(p_desc, IID_PPV_ARGS(r_pso));
+	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		return E_UNEXPECTED;
+	}
+}
+#endif
+
 ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(uint64_t p_key, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result) {
 	wchar_t name[20];
 	swprintf(name, 20, L"%016llx", (unsigned long long)p_key);
@@ -4443,7 +4455,11 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(
 		}
 	}
 	const uint64_t started = OS::get_singleton()->get_ticks_usec();
+#ifdef UWP_ENABLED
+	r_result = _create_pipeline_guarded(p_device, &p_desc, pso.GetAddressOf());
+#else
 	r_result = p_device->CreatePipelineState(&p_desc, IID_PPV_ARGS(pso.GetAddressOf()));
+#endif
 	const uint64_t took = OS::get_singleton()->get_ticks_usec() - started;
 	if (took > 100000) {
 		print_line(vformat("D3D12: pipeline %s compiled in %d ms%s", String(name), took / 1000, pipeline_library ? ", now cached" : ""));
@@ -5592,6 +5608,11 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
 		res = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
 	}
+#ifdef UWP_ENABLED
+	if (FAILED(res)) {
+		print_line(vformat("D3D12: GRAPHICS SHADER REFUSED: %s (0x%08x)", String(shader_info_in->name.get_data()), (uint64_t)(uint32_t)res));
+	}
+#endif
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Graphics)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
 
 	PipelineInfo *pipeline_info = memnew(PipelineInfo);
@@ -5736,6 +5757,11 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
 		res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
 	}
+#ifdef UWP_ENABLED
+	if (FAILED(res)) {
+		print_line(vformat("D3D12: COMPUTE SHADER REFUSED: %s (0x%08x)", String(shader_info_in->name.get_data()), (uint64_t)(uint32_t)res));
+	}
+#endif
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Compute)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
 
 	PipelineInfo *pipeline_info = memnew(PipelineInfo);

@@ -8,7 +8,7 @@ on:
         default: ""
       version:
         description: "Package version (must go up each time)"
-        default: "0.1.0.0"
+        default: "0.1.1.0"
 
 permissions:
   contents: read
