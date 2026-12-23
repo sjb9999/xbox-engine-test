@@ -1,0 +1,121 @@
+name: xbox
+# Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      engine_run:
+        description: "Run id whose finished engine to use again (packs only, a few minutes). Empty: build the engine."
+        default: ""
+      version:
+        description: "Package version (must go up each time)"
+        default: "0.1.0.0"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: python -m pip install scons pillow
+
+      - name: MSVC environment
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($Matches[1])=$($Matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+          }
+          $store = Get-ChildItem "$vs\VC\Tools\MSVC\*\lib\x64\store" -ErrorAction SilentlyContinue
+          if (-not $store) { throw "The UWP C++ libraries are missing on this machine" }
+          $store | ForEach-Object { $_.FullName }
+          "Processors: $env:NUMBER_OF_PROCESSORS"
+          "VCLibs:"; Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs*" -Recurse -Filter "*x64*.appx" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+
+      # The packaging is tried first with a stand-in, so a mistake there shows in minutes, not hours.
+      - name: Package rehearsal
+        shell: pwsh
+        run: |
+          python -c "open('stand-in.exe','wb').write(b'MZ')"
+          ./xbox/package.ps1 -Exe stand-in.exe -Version ${{ inputs.version }} -Out rehearsal
+          Remove-Item -Recurse -Force rehearsal
+
+      - name: Restore compile cache
+        if: ${{ inputs.engine_run == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .scons_cache
+          key: xbox-${{ github.run_id }}
+          restore-keys: xbox-
+
+      - name: D3D12 dependencies
+        if: ${{ inputs.engine_run == '' }}
+        shell: pwsh
+        run: |
+          python misc/scripts/install_d3d12_sdk_windows.py
+          $libs = Get-ChildItem "$env:LOCALAPPDATA\Godot\build_deps" -Recurse -Filter "libNIR.windows.x86_64*.lib"
+          if (-not $libs) { throw "libNIR not found" }
+          python xbox/patch_static_crt_lib.py @($libs.FullName)
+
+      - name: Xbox parts first (a mistake shows early)
+        if: ${{ inputs.engine_run == '' }}
+        timeout-minutes: 40
+        shell: pwsh
+        run: ./xbox/engine.ps1 -Quick
+
+      - name: Whole engine
+        if: ${{ inputs.engine_run == '' }}
+        timeout-minutes: 150
+        shell: pwsh
+        run: ./xbox/engine.ps1
+
+      - name: Save compile cache
+        if: ${{ always() && inputs.engine_run == '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scons_cache
+          key: xbox-${{ github.run_id }}
+
+      - name: Collect the engine
+        if: ${{ inputs.engine_run == '' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force engine-out | Out-Null
+          Copy-Item bin\godot.windows.template_release.x86_64.exe engine-out\game.exe
+          Get-ChildItem bin -Filter *.map | Select-Object -First 1 | ForEach-Object { Compress-Archive $_.FullName engine-out\game-map.zip }
+          dumpbin /dependents engine-out\game.exe
+          Get-ChildItem engine-out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.engine_run == '' }}
+        with:
+          name: engine
+          path: engine-out
+          retention-days: 30
+
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.engine_run != '' }}
+        with:
+          name: engine
+          path: engine-out
+          run-id: ${{ inputs.engine_run }}
+          github-token: ${{ github.token }}
+
+      - name: Package
+        shell: pwsh
+        run: ./xbox/package.ps1 -Exe engine-out/game.exe -Version ${{ inputs.version }} -Out package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: package
+          retention-days: 30
