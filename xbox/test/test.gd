@@ -13,6 +13,13 @@ var ticks := 0
 var ticks_shown := 0
 var effects := 0
 var angle := 0.0
+# The effects go on one at a time, two seconds apart, and each is written down before it is tried: one that freezes the
+# graphics chip is the last in the log, and is left out from the next start on.
+const STEPS := ["fog", "lamps", "lamp shadows", "ssao", "decal", "reflection probe", "fsr1", "glow", "ssil", "ssr", "taa", "fsr2"]
+var step := -1
+var step_at := 3.0
+var bad: PackedStringArray = []
+var lamps: Array[OmniLight3D] = []
 
 func _ready() -> void:
 	script_speed = _script_speed()
@@ -26,7 +33,8 @@ func _ready() -> void:
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
-	_effects(2)
+	_read_bad()
+	_effects(0)
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-50, 35, 0)
@@ -40,6 +48,8 @@ func _ready() -> void:
 		lamp.light_energy = 3.0
 		lamp.omni_range = 6.0
 		lamp.position = Vector3(cos(i * TAU / 6) * 7.0, 1.5, sin(i * TAU / 6) * 7.0)
+		lamp.visible = false
+		lamps.append(lamp)
 		add_child(lamp)
 
 	var floor_body := StaticBody3D.new()
@@ -78,6 +88,67 @@ func _ready() -> void:
 	layer.add_child(label)
 	add_child(layer)
 	print("TEST ready: script speed %.1f M/s" % script_speed)
+
+func _read_bad() -> void:
+	var known := FileAccess.get_file_as_string("user://bad.txt")
+	var trying := FileAccess.get_file_as_string("user://trying.txt")
+	bad = known.split("\n", false)
+	if trying != "" and not bad.has(trying):
+		bad.append(trying)
+	_write("user://bad.txt", "\n".join(bad))
+	_write("user://trying.txt", "")
+	print("STEPS left out (froze before): ", bad)
+
+func _write(path: String, text: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text)
+	f.close()
+
+func _next_step() -> void:
+	step += 1
+	if step >= STEPS.size():
+		_write("user://trying.txt", "")
+		print("STEPS all done; left out: ", bad)
+		return
+	var what: String = STEPS[step]
+	if bad.has(what):
+		print("STEPS skipping ", what)
+		return
+	_write("user://trying.txt", what)
+	print("STEPS trying ", what, " at frame ", Engine.get_process_frames())
+	var vp := get_viewport()
+	match what:
+		"fog":
+			env.fog_enabled = true
+			env.fog_density = 0.01
+		"lamps":
+			for l in lamps: l.visible = true
+		"lamp shadows":
+			for l in lamps: l.shadow_enabled = true
+		"ssao": env.ssao_enabled = true
+		"decal":
+			var d := Decal.new()
+			d.size = Vector3(10, 2, 10)
+			var g := GradientTexture2D.new()
+			g.fill = GradientTexture2D.FILL_RADIAL
+			d.texture_albedo = g
+			d.albedo_mix = 0.5
+			add_child(d)
+		"reflection probe":
+			var p := ReflectionProbe.new()
+			p.size = Vector3(40, 12, 40)
+			p.position.y = 3.0
+			add_child(p)
+		"fsr1":
+			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
+			vp.scaling_3d_scale = 0.8
+		"glow": env.glow_enabled = true
+		"ssil": env.ssil_enabled = true
+		"ssr": env.ssr_enabled = true
+		"taa": vp.use_taa = true
+		"fsr2":
+			vp.use_taa = false
+			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 
 func _script_speed() -> float:
 	# Plain sums in GDScript: how fast the console runs game code.
@@ -128,7 +199,7 @@ func _effects(level: int) -> void:
 	env.ssao_enabled = level >= 1
 	env.ssr_enabled = level >= 2
 	env.ssil_enabled = level >= 2
-	env.sdfgi_enabled = level >= 2
+	env.sdfgi_enabled = false   # (left out of the Xbox build)
 
 func _physics_process(_delta: float) -> void:
 	ticks += 1
@@ -157,19 +228,21 @@ func _process(delta: float) -> void:
 	camera.position = Vector3(sin(angle) * 14.0, 6.5, cos(angle) * 14.0)
 	camera.look_at(Vector3(0, 0.8, 0))
 	worst = maxf(worst, delta)
+	if step < STEPS.size() and Time.get_ticks_msec() / 1000.0 > step_at and Engine.get_process_frames() > 60:
+		step_at = Time.get_ticks_msec() / 1000.0 + 2.0
+		_next_step()
 	clock += delta
 	if clock < 0.5:
 		return
 	var pads := Input.get_connected_joypads()
 	var size := get_viewport().get_visible_rect().size
-	var effect_names := ["off", "some", "all"]
 	label.text = "\n".join([
 		"XBOX ENGINE TEST",
 		"",
 		"Frames a second   %d   (slowest frame %.1f ms)" % [Engine.get_frames_per_second(), worst * 1000.0],
 		"Physics            %d a second, %.2f ms each" % [roundi((ticks - ticks_shown) / clock), Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0],
 		"Graphics           %s, %s" % [RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name()],
-		"Picture            %d x %d, effects %s" % [DisplayServer.window_get_size().x, DisplayServer.window_get_size().y, effect_names[effects]],
+		"Picture            %d x %d, effects: %s" % [DisplayServer.window_get_size().x, DisplayServer.window_get_size().y, "all tried" if step >= STEPS.size() else ("none yet" if step < 0 else STEPS[step])],
 		"Game code speed   %.1f million steps a second" % script_speed,
 		"Video memory      %d MB" % (RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576),
 		"Controller         %s" % ("not found" if pads.is_empty() else "%s  stick %.2f  trigger %.2f" % [Input.get_joy_name(pads[0]), Input.get_joy_axis(pads[0], JOY_AXIS_LEFT_X), Input.get_joy_axis(pads[0], JOY_AXIS_TRIGGER_RIGHT)]),
