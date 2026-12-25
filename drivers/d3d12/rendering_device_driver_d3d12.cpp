@@ -3311,6 +3311,15 @@ bool RenderingDeviceDriverD3D12::_shader_apply_specialization_constants(
 	return true;
 }
 
+static uint64_t _root_signature_hash(const Vector<uint8_t> &p_bytes) {
+	uint64_t hash = 14695981039346656037ull; // FNV-1a
+	const uint8_t *data = p_bytes.ptr();
+	for (int64_t i = 0; i < p_bytes.size(); i++) {
+		hash = (hash ^ data[i]) * 1099511628211ull;
+	}
+	return hash;
+}
+
 RDD::ShaderID RenderingDeviceDriverD3D12::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info_in;
@@ -3394,6 +3403,7 @@ RDD::ShaderID RenderingDeviceDriverD3D12::shader_create_from_container(const Ref
 
 	shader_info_in.root_signature_desc = shader_info_in.root_signature_deserializer->GetRootSignatureDesc();
 	shader_info_in.root_signature_crc = shader_refl_d3d12.root_signature_crc;
+	shader_info_in.root_signature_hash = _root_signature_hash(shader_refl_d3d12.root_signature_bytes);
 
 	// Bookkeep.
 	ShaderInfo *shader_info_ptr = VersatileResource::allocate<ShaderInfo>(resources_allocator);
@@ -4243,7 +4253,11 @@ void RenderingDeviceDriverD3D12::command_copy_texture_to_buffer(CommandBufferID 
 
 void RenderingDeviceDriverD3D12::pipeline_free(PipelineID p_pipeline) {
 	PipelineInfo *pipeline_info = (PipelineInfo *)(p_pipeline.id);
+	SharedPipeline *shared = pipeline_info->shared;
 	memdelete(pipeline_info);
+	if (shared) {
+		_pipeline_release_shared(shared);
+	}
 }
 
 // ----- BINDING -----
@@ -4331,11 +4345,14 @@ Vector<uint8_t> RenderingDeviceDriverD3D12::pipeline_cache_serialize() {
 // the library checks the full description and the pipeline is then compiled as usual.
 struct PipelineKey {
 	uint64_t hash = 14695981039346656037ull; // FNV-1a
+	uint64_t check = 0x9e3779b97f4a7c15ull; // Another one, unrelated, where the two together have to tell pipelines apart.
 
 	void bytes(const void *p_data, size_t p_size) {
 		const uint8_t *data = (const uint8_t *)p_data;
 		for (size_t i = 0; i < p_size; i++) {
 			hash = (hash ^ data[i]) * 1099511628211ull;
+			check = (check + data[i] + 1) * 0xff51afd7ed558ccdull;
+			check ^= check >> 32;
 		}
 	}
 	template <typename T>
@@ -4350,7 +4367,7 @@ struct PipelineKey {
 	}
 };
 
-static uint64_t _graphics_pipeline_key(CD3DX12_PIPELINE_STATE_STREAM1 &p_desc) {
+static PipelineKey _graphics_pipeline_key(CD3DX12_PIPELINE_STATE_STREAM1 &p_desc) {
 	PipelineKey key;
 	key.value('G');
 	key.value(*&p_desc.Flags);
@@ -4428,7 +4445,7 @@ static uint64_t _graphics_pipeline_key(CD3DX12_PIPELINE_STATE_STREAM1 &p_desc) {
 	const D3D12_VIEW_INSTANCING_DESC *views = &p_desc.ViewInstancingDesc;
 	key.value(views->ViewInstanceCount);
 	key.value(views->Flags);
-	return key.hash;
+	return key;
 }
 
 #ifdef UWP_ENABLED
@@ -4469,6 +4486,111 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(
 		pipeline_library->StorePipeline(name, pso.Get());
 	}
 	return pso;
+}
+
+// Hands over the pipeline if there's already one just like it, waiting for it if it's still being compiled by another thread.
+// Otherwise compiles it. The lock is never held while compiling.
+ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_shared(uint64_t p_key, uint64_t p_check, ID3D12RootSignature *p_root_signature, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result, SharedPipeline *&r_shared) {
+	r_shared = nullptr;
+
+	SharedPipeline *shared = nullptr;
+	bool found = false;
+	{
+		MutexLock lock(shared_pipelines_mutex);
+		SharedPipeline **existing = shared_pipelines.getptr(p_check);
+		if (!existing) {
+			shared = memnew(SharedPipeline);
+			shared->key = p_key;
+			shared->check = p_check;
+			shared->root_signature = p_root_signature;
+			shared->users = 1;
+			shared_pipelines.insert(p_check, shared);
+		} else if ((*existing)->key == p_key) {
+			found = true;
+			shared = *existing;
+			if (shared->users == 0) {
+				idle_shared_pipelines--;
+			}
+			shared->users++;
+			while (!shared->done) {
+				shared_pipelines_cond_var.wait(lock);
+			}
+		}
+	}
+
+	if (!shared) {
+		// Only one of the two hashes is the same. As good as impossible, but the wrong pipeline would be worse than a slow one.
+		return _pipeline_create_cached(p_key, p_device, p_desc, r_result);
+	}
+
+	if (found) {
+		ComPtr<ID3D12PipelineState> pso = shared->pso;
+		r_result = shared->result;
+		if (SUCCEEDED(r_result)) {
+			if (shared->compile_usec > 100000) {
+				print_line(vformat("D3D12: pipeline %s shared, %d ms saved", String::num_uint64(p_key, 16).lpad(16, "0"), shared->compile_usec / 1000));
+			}
+			r_shared = shared;
+		} else {
+			_pipeline_release_shared(shared);
+		}
+		return pso;
+	}
+
+	const uint64_t started = OS::get_singleton()->get_ticks_usec();
+	ComPtr<ID3D12PipelineState> pso = _pipeline_create_cached(p_key, p_device, p_desc, r_result);
+	const uint64_t took = OS::get_singleton()->get_ticks_usec() - started;
+	{
+		MutexLock lock(shared_pipelines_mutex);
+		shared->pso = pso;
+		shared->result = r_result;
+		shared->compile_usec = took;
+		shared->done = true;
+		if (FAILED(r_result)) {
+			// Nobody else will find it. Those already waiting for it get the same result, and the last one frees it.
+			shared_pipelines.erase(p_check);
+		}
+	}
+	shared_pipelines_cond_var.notify_all();
+
+	if (SUCCEEDED(r_result)) {
+		r_shared = shared;
+	} else {
+		_pipeline_release_shared(shared);
+	}
+	return pso;
+}
+
+// The last ones used are kept for a while, in case they're needed again (e.g., when going back to a level).
+void RenderingDeviceDriverD3D12::_pipeline_release_shared(SharedPipeline *p_shared) {
+	SharedPipeline *to_free = nullptr;
+	{
+		MutexLock lock(shared_pipelines_mutex);
+		DEV_ASSERT(p_shared->users > 0);
+		p_shared->users--;
+		if (p_shared->users > 0) {
+			return;
+		}
+
+		if (FAILED(p_shared->result)) {
+			to_free = p_shared; // Not in the map anymore.
+		} else {
+			p_shared->idle_since = ++last_idle_shared_pipeline;
+			idle_shared_pipelines++;
+			if (idle_shared_pipelines > MAX_IDLE_SHARED_PIPELINES) {
+				for (const KeyValue<uint64_t, SharedPipeline *> &E : shared_pipelines) {
+					if (E.value->users == 0 && (!to_free || E.value->idle_since < to_free->idle_since)) {
+						to_free = E.value;
+					}
+				}
+				shared_pipelines.erase(to_free->check);
+				idle_shared_pipelines--;
+			}
+		}
+	}
+	if (to_free) {
+		memdelete(to_free);
+	}
 }
 
 /*******************/
@@ -5599,11 +5721,15 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 	device->QueryInterface(device_2.GetAddressOf());
 	ComPtr<ID3D12PipelineState> pso;
 	HRESULT res = E_FAIL;
+	SharedPipeline *shared = nullptr;
 	if (device_2) {
 		D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
 		pssd.pPipelineStateSubobjectStream = &pipeline_desc;
 		pssd.SizeInBytes = sizeof(pipeline_desc);
-		pso = _pipeline_create_cached(_graphics_pipeline_key(pipeline_desc), device_2.Get(), pssd, res);
+		PipelineKey key = _graphics_pipeline_key(pipeline_desc);
+		const uint64_t name = key.hash;
+		key.value(shader_info_in->root_signature_hash);
+		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), device_2.Get(), pssd, res, shared);
 	} else {
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
 		res = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
@@ -5619,6 +5745,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 	pipeline_info->pso = pso;
 	pipeline_info->shader_info = shader_info_in;
 	pipeline_info->render_info = render_info;
+	pipeline_info->shared = shared;
 
 	return PipelineID(pipeline_info);
 }
@@ -5745,6 +5872,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 	device->QueryInterface(device_2.GetAddressOf());
 	ComPtr<ID3D12PipelineState> pso;
 	HRESULT res = E_FAIL;
+	SharedPipeline *shared = nullptr;
 	if (device_2) {
 		D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
 		pssd.pPipelineStateSubobjectStream = &pipeline_desc;
@@ -5752,7 +5880,9 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 		PipelineKey key;
 		key.value('C');
 		key.shader(*&pipeline_desc.CS);
-		pso = _pipeline_create_cached(key.hash, device_2.Get(), pssd, res);
+		const uint64_t name = key.hash;
+		key.value(shader_info_in->root_signature_hash);
+		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), device_2.Get(), pssd, res, shared);
 	} else {
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
 		res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
@@ -5767,6 +5897,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 	PipelineInfo *pipeline_info = memnew(PipelineInfo);
 	pipeline_info->pso = pso;
 	pipeline_info->shader_info = shader_info_in;
+	pipeline_info->shared = shared;
 
 	return PipelineID(pipeline_info);
 }
@@ -6293,6 +6424,11 @@ RenderingDeviceDriverD3D12::RenderingDeviceDriverD3D12(RenderingContextDriverD3D
 }
 
 RenderingDeviceDriverD3D12::~RenderingDeviceDriverD3D12() {
+	for (const KeyValue<uint64_t, SharedPipeline *> &E : shared_pipelines) {
+		memdelete(E.value);
+	}
+	shared_pipelines.clear();
+
 	rtv_descriptor_heap_pool.free(null_rtv_alloc);
 
 	for (FrameInfo &f : frames) {

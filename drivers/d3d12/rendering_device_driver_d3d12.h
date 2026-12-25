@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "core/os/condition_variable.h"
+#include "core/os/mutex.h"
 #include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/paged_allocator.h"
@@ -137,6 +139,27 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 	Microsoft::WRL::ComPtr<ID3D12PipelineLibrary1> pipeline_library;
 	Vector<uint8_t> pipeline_library_data; // Must outlive the library created from it.
 	Mutex pipeline_library_mutex;
+	// Pipelines shared by everybody who asks for the same one, even while it's being compiled. The engine does ask for the
+	// same one more than once: shaders that only differ in something that isn't part of the pipeline, a level loaded again...
+	struct SharedPipeline {
+		uint64_t key = 0;
+		uint64_t check = 0;
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
+		Microsoft::WRL::ComPtr<ID3D12RootSignature> root_signature;
+		HRESULT result = E_FAIL;
+		bool done = false; // The members above don't change after this.
+		uint32_t users = 0; // Including those waiting for it to be done.
+		uint64_t compile_usec = 0;
+		uint64_t idle_since = 0; // Order in which it was left without users.
+	};
+	static const uint32_t MAX_IDLE_SHARED_PIPELINES = 64;
+	HashMap<uint64_t, SharedPipeline *> shared_pipelines; // By 'check'.
+	uint32_t idle_shared_pipelines = 0;
+	uint64_t last_idle_shared_pipeline = 0;
+	BinaryMutex shared_pipelines_mutex;
+	ConditionVariable shared_pipelines_cond_var;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_shared(uint64_t p_key, uint64_t p_check, ID3D12RootSignature *p_root_signature, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result, SharedPipeline *&r_shared);
+	void _pipeline_release_shared(SharedPipeline *p_shared);
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_cached(uint64_t p_key, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result);
 	D3D12_HEAP_TYPE dynamic_persistent_upload_heap = D3D12_HEAP_TYPE_UPLOAD;
 
@@ -686,6 +709,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12RootSignatureDeserializer> root_signature_deserializer;
 		const D3D12_ROOT_SIGNATURE_DESC *root_signature_desc = nullptr; // Owned by the deserializer.
 		uint32_t root_signature_crc = 0;
+		uint64_t root_signature_hash = 0;
 	};
 
 	bool _shader_apply_specialization_constants(
@@ -768,6 +792,7 @@ public:
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
 		const ShaderInfo *shader_info = nullptr;
 		RenderPipelineInfo render_info;
+		SharedPipeline *shared = nullptr;
 	};
 
 	virtual void pipeline_free(PipelineID p_pipeline) override final;

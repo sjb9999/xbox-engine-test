@@ -4170,13 +4170,22 @@ RID RenderingDevice::shader_create_from_bytecode(const Vector<uint8_t> &p_shader
 }
 
 RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint8_t> &p_shader_binary, RID p_placeholder, const Vector<PipelineImmutableSampler> &p_immutable_samplers) {
-	_THREAD_SAFE_METHOD_
-
 	Ref<RenderingShaderContainer> shader_container = driver->get_shader_container_format().create_container();
 	ERR_FAIL_COND_V(shader_container.is_null(), RID());
 
 	bool parsed_container = shader_container->from_bytes(p_shader_binary);
 	ERR_FAIL_COND_V_MSG(!parsed_container, RID(), "Failed to parse shader container from binary.");
+
+#ifdef UWP_ENABLED
+	// Nothing in the D3D12 driver's part needs the lock, and it's the slow part. Without immutable samplers, that is.
+	RDD::ShaderID shader_id;
+	if (p_immutable_samplers.is_empty()) {
+		shader_id = driver->shader_create_from_container(shader_container, Vector<RDD::ImmutableSampler>());
+		ERR_FAIL_COND_V(!shader_id, RID());
+	}
+#endif
+
+	_THREAD_SAFE_METHOD_
 
 	Vector<RDD::ImmutableSampler> driver_immutable_samplers;
 	for (const PipelineImmutableSampler &source_sampler : p_immutable_samplers) {
@@ -4192,7 +4201,13 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 		driver_immutable_samplers.append(driver_sampler);
 	}
 
+#ifdef UWP_ENABLED
+	if (!shader_id) {
+		shader_id = driver->shader_create_from_container(shader_container, driver_immutable_samplers);
+	}
+#else
 	RDD::ShaderID shader_id = driver->shader_create_from_container(shader_container, driver_immutable_samplers);
+#endif
 	ERR_FAIL_COND_V(!shader_id, RID());
 
 	// All good, let's create modules.

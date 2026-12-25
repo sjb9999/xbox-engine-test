@@ -85,6 +85,7 @@ private:
 
 		Vector<Vector<uint8_t>> variant_data;
 		Vector<RID> variants;
+		Vector<uint8_t> variants_compiled; // Not zero for those that weren't in the cache.
 
 		bool valid;
 		bool dirty;
@@ -95,10 +96,13 @@ private:
 	struct CompileData {
 		Version *version;
 		int group = 0;
+		String user_cache_path; // Empty if there's no such cache.
+		String res_cache_path;
 	};
 
 	// Vector will have the size of SHADER_STAGE_MAX and unused stages will have empty strings.
 	void _compile_variant(uint32_t p_variant, CompileData p_data);
+	void _load_or_compile_variant(uint32_t p_variant, CompileData p_data);
 
 	void _initialize_version(Version *p_version);
 	void _clear_version(Version *p_version);
@@ -178,7 +182,7 @@ private:
 	String _version_get_sha1(Version *p_version) const;
 	String _get_cache_file_relative_path(Version *p_version, int p_group, const String &p_api_name);
 	String _get_cache_file_path(Version *p_version, int p_group, const String &p_api_name, bool p_user_dir);
-	bool _load_from_cache(Version *p_version, int p_group);
+	bool _load_variant_from_cache(uint32_t p_variant, const CompileData &p_data, const String &p_path);
 	void _save_to_cache(Version *p_version, int p_group);
 	void _initialize_cache();
 	void _version_set(Version *p_version, const HashMap<String, String> &p_code, const Vector<String> &p_custom_defines);

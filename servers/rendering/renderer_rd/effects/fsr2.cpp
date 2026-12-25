@@ -301,14 +301,7 @@ static FfxErrorCode create_pipeline_rd(FfxFsr2Interface *p_backend_interface, Ff
 	FSR2Effect::Device &device = *reinterpret_cast<FSR2Effect::Device *>(scratch.device);
 	FSR2Effect::Pass &effect_pass = device.passes[p_pass];
 
-	if (effect_pass.pipeline.pipeline_rid.is_null()) {
-		// Create pipeline for the device if it hasn't been created yet.
-		effect_pass.root_signature.shader_rid = effect_pass.shader->version_get_shader(effect_pass.shader_version, effect_pass.shader_variant);
-		ERR_FAIL_COND_V(effect_pass.root_signature.shader_rid.is_null(), FFX_ERROR_BACKEND_API_ERROR);
-
-		effect_pass.pipeline.pipeline_rid = RD::get_singleton()->compute_pipeline_create(effect_pass.root_signature.shader_rid);
-		ERR_FAIL_COND_V(effect_pass.pipeline.pipeline_rid.is_null(), FFX_ERROR_BACKEND_API_ERROR);
-	}
+	// The pipeline itself is being created since the effect was. It's only waited for when it's used.
 
 	// While this is not their intended use, we use the pipeline and root signature pointers to store the
 	// RIDs to the pipeline and shader that RD needs for the compute pipeline.
@@ -388,10 +381,11 @@ static FfxErrorCode execute_gpu_job_compute_rd(FSR2Context::Scratch &p_scratch, 
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL_V(uniform_set_cache, FFX_ERROR_BACKEND_API_ERROR);
 
+	FSR2Effect::Pipeline &backend_pipeline = *reinterpret_cast<FSR2Effect::Pipeline *>(p_job.pipeline.pipeline);
+	backend_pipeline.wait();
+
 	FSR2Effect::RootSignature &root_signature = *reinterpret_cast<FSR2Effect::RootSignature *>(p_job.pipeline.rootSignature);
 	ERR_FAIL_COND_V(root_signature.shader_rid.is_null(), FFX_ERROR_INVALID_ARGUMENT);
-
-	FSR2Effect::Pipeline &backend_pipeline = *reinterpret_cast<FSR2Effect::Pipeline *>(p_job.pipeline.pipeline);
 	ERR_FAIL_COND_V(backend_pipeline.pipeline_rid.is_null(), FFX_ERROR_INVALID_ARGUMENT);
 
 	thread_local LocalVector<RD::Uniform> compute_uniforms;
@@ -789,9 +783,33 @@ FSR2Effect::FSR2Effect() {
 	state.min_filter = RD::SAMPLER_FILTER_LINEAR;
 	device.linear_clamp_sampler = RD::get_singleton()->sampler_create(state);
 	ERR_FAIL_COND(device.linear_clamp_sampler.is_null());
+
+	// The pipelines are created in the background from now on, instead of all of them in the first frame that needs them.
+	for (uint32_t i = 0; i < FFX_FSR2_PASS_COUNT; i++) {
+		device.passes[i].pipeline.task = WorkerThreadPool::get_singleton()->add_template_task(this, &FSR2Effect::_create_pass_pipeline, i, true, "PipelineCompilation");
+	}
+}
+
+void FSR2Effect::Pipeline::wait() {
+	if (task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+		task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+}
+
+void FSR2Effect::_create_pass_pipeline(uint32_t p_pass) {
+	Pass &pass = device.passes[p_pass];
+	pass.root_signature.shader_rid = pass.shader->version_get_shader(pass.shader_version, pass.shader_variant);
+	ERR_FAIL_COND(pass.root_signature.shader_rid.is_null());
+	pass.pipeline.pipeline_rid = RD::get_singleton()->compute_pipeline_create(pass.root_signature.shader_rid);
+	ERR_FAIL_COND(pass.pipeline.pipeline_rid.is_null());
 }
 
 FSR2Effect::~FSR2Effect() {
+	for (uint32_t i = 0; i < FFX_FSR2_PASS_COUNT; i++) {
+		device.passes[i].pipeline.wait();
+	}
+
 	RD::get_singleton()->free_rid(device.point_clamp_sampler);
 	RD::get_singleton()->free_rid(device.linear_clamp_sampler);
 

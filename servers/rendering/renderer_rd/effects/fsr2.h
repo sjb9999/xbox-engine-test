@@ -127,12 +127,17 @@ public:
 class FSR2Effect {
 public:
 	struct RootSignature {
+		// Set by the task that creates the pipeline.
 		// Proxy structure to store the shader required by RD that uses the terminology used by the FSR2 API.
 		RID shader_rid;
 	};
 
 	struct Pipeline {
 		RID pipeline_rid;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+
+		// To be called by the rendering thread before using the pipeline or the shader.
+		void wait();
 	};
 
 	struct Pass {
@@ -178,6 +183,8 @@ public:
 	void upscale(const Parameters &p_params);
 
 private:
+	void _create_pass_pipeline(uint32_t p_pass);
+
 	struct {
 		Fsr2DepthClipPassShaderRD depth_clip;
 		Fsr2ReconstructPreviousDepthPassShaderRD reconstruct_previous_depth;

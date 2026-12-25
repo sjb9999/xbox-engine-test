@@ -59,6 +59,7 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 	int pool_thread_index = thread_ids[Thread::get_caller_id()];
 	ThreadData &curr_thread = threads[pool_thread_index];
 	Task *prev_task = nullptr; // In case this is recursively called.
+	bool prev_has_pump_task = false;
 
 	bool safe_for_nodes_backup = is_current_thread_safe_for_nodes();
 	CallQueue *call_queue_backup = MessageQueue::get_singleton() != MessageQueue::get_main_singleton() ? MessageQueue::get_singleton() : nullptr;
@@ -78,9 +79,15 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		p_task->pool_thread_index = pool_thread_index;
 		prev_task = curr_thread.current_task;
 		curr_thread.current_task = p_task;
-		curr_thread.has_pump_task = p_task->is_pump_task;
+		prev_has_pump_task = curr_thread.has_pump_task;
+		curr_thread.has_pump_task = prev_has_pump_task || p_task->is_pump_task;
 		if (p_task->pending_notify_yield_over) {
 			curr_thread.yield_is_over = true;
+		}
+		if (p_task->is_pump_task && curr_thread.signaled && task_queue.first()) {
+			// This thread was still taken for an idle one and notified, but it won't be taking any other task from now on.
+			curr_thread.signaled = false;
+			_notify_threads(&curr_thread, 1, 0);
 		}
 		task_mutex.unlock();
 	}
@@ -165,6 +172,7 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 #ifdef THREADS_ENABLED
 	{
 		curr_thread.current_task = prev_task;
+		curr_thread.has_pump_task = prev_has_pump_task;
 		if (low_priority) {
 			low_priority_threads_used--;
 
@@ -172,6 +180,15 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 				if (prev_task) { // Otherwise, this thread will catch it.
 					_notify_threads(&curr_thread, 1, 0);
 				}
+			}
+		}
+
+		if (unlikely(runlevel == RUNLEVEL_PRE_EXIT_LANGUAGES) && !task_queue.first() && !low_priority_task_queue.first()) {
+			// Threads that found nothing to do while there still were low priority tasks waiting went to sleep without
+			// being counted as idle. They have to check again, or the wait for all of them to be idle would never end.
+			for (ThreadData &th : threads) {
+				th.signaled = true;
+				th.cond_var.notify_one();
 			}
 		}
 
@@ -257,6 +274,7 @@ void WorkerThreadPool::_post_tasks(Task **p_tasks, uint32_t p_count, bool p_high
 		} else {
 			// Too many threads using low priority, must go to queue.
 			low_priority_task_queue.add_last(&p_tasks[i]->task_elem);
+			p_tasks[i]->in_low_priority_queue = true;
 			to_promote++;
 		}
 	}
@@ -310,6 +328,7 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 
 	// Second round:
 	// For processing: if the first round wasn't enough, let's try now with threads processing tasks but currently awaiting.
+	// Not those with a pump task: they don't take other tasks, so the notification would be lost on them.
 	for (uint32_t i = 0;
 			i < thread_count && to_process;
 			i++, notify_index = (notify_index + 1) % thread_count) {
@@ -318,7 +337,7 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 		if (th.signaled) {
 			continue;
 		}
-		if (th.awaited_task) {
+		if (th.awaited_task && !th.has_pump_task) {
 			if (likely(&th != p_current_thread_data)) {
 				th.cond_var.notify_one();
 			}
@@ -332,6 +351,7 @@ bool WorkerThreadPool::_try_promote_low_priority_task() {
 	if (low_priority_task_queue.first()) {
 		Task *low_prio_task = low_priority_task_queue.first()->self();
 		low_priority_task_queue.remove(low_priority_task_queue.first());
+		low_prio_task->in_low_priority_queue = false;
 		task_queue.add_last(&low_prio_task->task_elem);
 		low_priority_threads_used++;
 		return true;
@@ -497,9 +517,12 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 			bool was_signaled = p_caller_pool_thread->signaled;
 			p_caller_pool_thread->signaled = false;
 
-			bool exit = _handle_runlevel(p_caller_pool_thread, lock);
-			if (unlikely(exit)) {
-				break;
+			// A thread that is about to go on with its task isn't idle: it will be seen to the next time it waits.
+			if (likely(p_task != ThreadData::YIELDING || !p_caller_pool_thread->yield_is_over)) {
+				bool exit = _handle_runlevel(p_caller_pool_thread, lock, p_caller_pool_thread->has_pump_task && p_task == ThreadData::YIELDING);
+				if (unlikely(exit)) {
+					break;
+				}
 			}
 
 			bool wait_is_over = false;
@@ -536,9 +559,28 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 				}
 			}
 
-			if (p_caller_pool_thread->pool->task_queue.first()) {
+			if (p_task != ThreadData::YIELDING && p_task->task_elem.in_list() && !p_task->is_pump_task) {
+				// No thread has started the very task this one is waiting for, so do it here, which is the quickest. It also
+				// means it doesn't take any other thread being available, or there being room for one more low priority task,
+				// since those could in turn be depending on this thread.
+				if (p_task->in_low_priority_queue) {
+					low_priority_task_queue.remove(&p_task->task_elem);
+					p_task->in_low_priority_queue = false;
+					p_task->low_priority = false; // It doesn't take one of the threads there are for those.
+				} else {
+					task_queue.remove(&p_task->task_elem);
+				}
+				task_to_process = p_task;
+				if (was_signaled && task_queue.first()) {
+					// It may have been notified for another task, so somebody else has to know of that one.
+					_notify_threads(p_caller_pool_thread, 1, 0);
+				}
+			} else if (p_caller_pool_thread->has_pump_task) {
+				// A thread with a pump task (e.g., rendering) has its own work to be on time for, and any other task may take
+				// seconds (e.g., a pipeline compilation). So it doesn't pick other tasks up: it just waits.
+			} else if (p_caller_pool_thread->pool->task_queue.first()) {
 				task_to_process = task_queue.first()->self();
-				if ((p_task == ThreadData::YIELDING || p_caller_pool_thread->has_pump_task == true) && task_to_process->is_pump_task) {
+				if (p_task == ThreadData::YIELDING && task_to_process->is_pump_task) {
 					task_to_process = nullptr;
 					_notify_threads(p_caller_pool_thread, 1, 0);
 				} else {
@@ -582,14 +624,15 @@ void WorkerThreadPool::_switch_runlevel(Runlevel p_runlevel) {
 }
 
 // Returns whether threads have to exit. This may perform the check about handling needed.
-bool WorkerThreadPool::_handle_runlevel(ThreadData *p_thread_data, MutexLock<BinaryMutex> &p_lock) {
+// A thread that takes no tasks doesn't wait for the queues to be empty, since it isn't the one to empty them.
+bool WorkerThreadPool::_handle_runlevel(ThreadData *p_thread_data, MutexLock<BinaryMutex> &p_lock, bool p_takes_no_tasks) {
 	bool exit = false;
 	switch (runlevel) {
 		case RUNLEVEL_NORMAL: {
 		} break;
 		case RUNLEVEL_PRE_EXIT_LANGUAGES: {
 			if (!p_thread_data->pre_exited_languages) {
-				if (!task_queue.first() && !low_priority_task_queue.first()) {
+				if (p_takes_no_tasks || (!task_queue.first() && !low_priority_task_queue.first())) {
 					p_thread_data->pre_exited_languages = true;
 					runlevel_data.pre_exit_languages.num_idle_threads++;
 					control_cond_var.notify_all();
@@ -678,6 +721,9 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 
 	} else {
 		group->tasks_used = p_tasks;
+		group->native_group_func = p_func;
+		group->native_func_userdata = p_userdata;
+		group->template_userdata = p_template_userdata;
 		tasks_posted = (Task **)alloca(sizeof(Task *) * p_tasks);
 		for (int i = 0; i < p_tasks; i++) {
 			Task *task = task_allocator.alloc();
@@ -724,6 +770,51 @@ bool WorkerThreadPool::is_group_task_completed(GroupID p_group) const {
 	return (*groupp)->completed.is_set();
 }
 
+// For a thread that is about to wait for the group. If every pool thread is busy with something long, none of the group's
+// tasks may have been started, and this thread (e.g., rendering) would be stuck for as long as that takes.
+// So it does whatever elements of the group nobody has started. Its tasks will find nothing left when they get a thread.
+void WorkerThreadPool::take_part_in_group_task(GroupID p_group) {
+	task_mutex.lock();
+	Group **groupp = groups.getptr(p_group);
+	Group *group = groupp ? *groupp : nullptr;
+	task_mutex.unlock();
+	ERR_FAIL_NULL_MSG(group, "Invalid Group ID.");
+
+	if (!group->native_group_func && !group->template_userdata) {
+		return; // Callables may ask which group they are in (get_caller_group_id()), which wouldn't work from here.
+	}
+
+	bool safe_for_nodes_backup = is_current_thread_safe_for_nodes();
+	CallQueue *call_queue_backup = MessageQueue::get_singleton() != MessageQueue::get_main_singleton() ? MessageQueue::get_singleton() : nullptr;
+	set_current_thread_safe_for_nodes(false);
+	MessageQueue::set_thread_singleton_override(nullptr);
+
+	while (true) {
+		uint32_t work_index = group->index.postincrement();
+		if (work_index >= group->max) {
+			break;
+		}
+
+		// The user data can't be gone, since it's freed by whoever completes the last element, and this one isn't completed.
+		if (group->native_group_func) {
+			group->native_group_func(group->native_func_userdata, work_index);
+		} else {
+			group->template_userdata->callback_indexed(work_index);
+		}
+
+		if (group->completed_index.increment() == group->max) {
+			if (group->template_userdata) {
+				memdelete(group->template_userdata);
+			}
+			group->done_semaphore.post();
+			group->completed.set_to(true);
+		}
+	}
+
+	set_current_thread_safe_for_nodes(safe_for_nodes_backup);
+	MessageQueue::set_thread_singleton_override(call_queue_backup);
+}
+
 void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 #ifdef THREADS_ENABLED
 	task_mutex.lock();
@@ -735,6 +826,10 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 
 	{
 		Group *group = *groupp;
+
+		if (get_thread_index() != -1) {
+			take_part_in_group_task(p_group);
+		}
 
 		if (this == singleton) {
 			_unlock_unlockable_mutexes();

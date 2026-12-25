@@ -738,10 +738,9 @@ Error ProjectSettings::_setup(const String &p_path, const String &p_main_pack, b
 #ifdef UWP_ENABLED
 		if (!found) {
 			// Xbox fast path (xbox-ctl.sh push-game): a game pack pushed into the app's LocalState wins
-			// over the installed one while it is the newer of the two - no repackaging or reinstall.
+			// over the installed one - no repackaging or reinstall, and installing a newer engine leaves it in charge.
 			const String dev_pack = String::utf16((const char16_t *)uwp::get_local_dir()).replace_char('\\', '/').path_join("game.pck");
-			const String installed_pack = exec_dir.path_join(exec_basename + ".pck");
-			if (FileAccess::exists(dev_pack) && FileAccess::get_modified_time(dev_pack) > FileAccess::get_modified_time(installed_pack)) {
+			if (FileAccess::exists(dev_pack)) {
 				found = _load_resource_pack(dev_pack, false, 0, true);
 			}
 		}

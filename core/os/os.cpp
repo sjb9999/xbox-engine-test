@@ -474,6 +474,11 @@ bool OS::has_feature(const String &p_feature) {
 		return true;
 	}
 
+	// Threads that render on their own (rendering/driver/threads/thread_model) never pick up other tasks.
+	if (p_feature == "dedicated_render_thread") {
+		return true;
+	}
+
 	if (p_feature == "movie") {
 		return _writing_movie;
 	}

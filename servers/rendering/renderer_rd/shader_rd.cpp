@@ -257,6 +257,8 @@ void ShaderRD::_initialize_version(Version *p_version) {
 
 	p_version->variants.resize_initialized(variant_defines.size());
 	p_version->variant_data.resize(variant_defines.size());
+	p_version->variants_compiled.resize_initialized(variant_defines.size());
+	p_version->variants_compiled.fill(0);
 	p_version->group_compilation_tasks.resize_initialized(group_enabled.size());
 }
 
@@ -611,20 +613,10 @@ String ShaderRD::_get_cache_file_path(Version *p_version, int p_group, const Str
 	return shader_cache_dir.path_join(relative_path);
 }
 
-bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
-	String api_safe_name = String(RD::get_singleton()->get_device_api_name()).validate_filename().to_lower();
-	Ref<FileAccess> f;
-	if (shader_cache_user_dir_valid) {
-		f = FileAccess::open(_get_cache_file_path(p_version, p_group, api_safe_name, true), FileAccess::READ);
-	}
-
-	if (f.is_null() && shader_cache_res_dir_valid) {
-		f = FileAccess::open(_get_cache_file_path(p_version, p_group, api_safe_name, false), FileAccess::READ);
-	}
-
+// Reads one variant of the group from the file that has them all. Called from many threads at once, each with its own variant.
+bool ShaderRD::_load_variant_from_cache(uint32_t p_variant, const CompileData &p_data, const String &p_path) {
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
 	if (f.is_null()) {
-		const String &sha1 = _version_get_sha1(p_version);
-		print_verbose(vformat("Shader cache miss for %s", name.path_join(group_sha256[p_group]).path_join(sha1)));
 		return false;
 	}
 
@@ -638,54 +630,51 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 	}
 
 	uint32_t variant_count = f->get_32();
+	ERR_FAIL_COND_V(variant_count != (uint32_t)group_to_variant_map[p_data.group].size(), false); //should not happen but check
 
-	ERR_FAIL_COND_V(variant_count != (uint32_t)group_to_variant_map[p_group].size(), false); //should not happen but check
-
-	for (uint32_t i = 0; i < variant_count; i++) {
-		int variant_id = group_to_variant_map[p_group][i];
-		uint32_t variant_size = f->get_32();
-		if (!variants_enabled[variant_id]) {
-			f->seek(f->get_position() + variant_size);
-			continue;
-		}
-		if (variant_size == 0) {
-			// A new variant has been requested, failing the entire load will generate it
-			print_verbose(vformat("Shader cache miss for %s due to missing variant %d", name.path_join(group_sha256[p_group]).path_join(_version_get_sha1(p_version)), variant_id));
-			return false;
-		}
-		Vector<uint8_t> variant_bytes;
-		variant_bytes.resize(variant_size);
-
-		uint32_t br = f->get_buffer(variant_bytes.ptrw(), variant_size);
-
-		ERR_FAIL_COND_V(br != variant_size, false);
-
-		p_version->variant_data.write[variant_id] = variant_bytes;
+	for (uint32_t i = 0; i < p_variant; i++) {
+		uint32_t skipped_size = f->get_32();
+		f->seek(f->get_position() + skipped_size);
 	}
 
-	for (uint32_t i = 0; i < variant_count; i++) {
-		int variant_id = group_to_variant_map[p_group][i];
-		if (!variants_enabled[variant_id]) {
-			p_version->variants.write[variant_id] = RID();
-			continue;
-		}
-		print_verbose(vformat("Loading cache for shader %s, variant %d", name, i));
-		{
-			RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_version->variant_data[variant_id], p_version->variants[variant_id], immutable_samplers);
-			if (shader.is_null()) {
-				for (uint32_t j = 0; j < i; j++) {
-					int variant_free_id = group_to_variant_map[p_group][j];
-					RD::get_singleton()->free_rid(p_version->variants[variant_free_id]);
-				}
-				ERR_FAIL_COND_V(shader.is_null(), false);
-			}
-
-			p_version->variants.write[variant_id] = shader;
-		}
+	uint32_t variant_size = f->get_32();
+	if (variant_size == 0) {
+		return false; // A new variant has been requested.
 	}
+	ERR_FAIL_COND_V(f->get_position() + variant_size > f->get_length(), false);
 
-	p_version->valid = true;
+	Vector<uint8_t> variant_bytes;
+	variant_bytes.resize(variant_size);
+	uint32_t br = f->get_buffer(variant_bytes.ptrw(), variant_size);
+	ERR_FAIL_COND_V(br != variant_size, false);
+
+	int variant_id = group_to_variant_map[p_data.group][p_variant];
+	RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(variant_bytes, p_data.version->variants[variant_id], immutable_samplers);
+	ERR_FAIL_COND_V(shader.is_null(), false);
+
+	p_data.version->variants.write[variant_id] = shader;
+	p_data.version->variant_data.write[variant_id] = variant_bytes;
 	return true;
+}
+
+void ShaderRD::_load_or_compile_variant(uint32_t p_variant, CompileData p_data) {
+	int variant_id = group_to_variant_map[p_data.group][p_variant];
+	if (!variants_enabled[variant_id]) {
+		return; // Variant is disabled, return.
+	}
+
+#if ENABLE_SHADER_CACHE
+	if (!p_data.user_cache_path.is_empty() && _load_variant_from_cache(p_variant, p_data, p_data.user_cache_path)) {
+		return;
+	}
+	if (!p_data.res_cache_path.is_empty() && _load_variant_from_cache(p_variant, p_data, p_data.res_cache_path)) {
+		return;
+	}
+	print_verbose(vformat("Shader cache miss for %s, variant %d", name, variant_id));
+#endif
+
+	p_data.version->variants_compiled.write[variant_id] = 1;
+	_compile_variant(p_variant, p_data);
 }
 
 void ShaderRD::_save_to_cache(Version *p_version, int p_group) {
@@ -720,19 +709,26 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 
 	p_version->dirty = false;
 
-#if ENABLE_SHADER_CACHE
-	if (shader_cache_user_dir_valid || shader_cache_res_dir_valid) {
-		if (_load_from_cache(p_version, p_group)) {
-			return;
-		}
-	}
-#endif
-
 	CompileData compile_data;
 	compile_data.version = p_version;
 	compile_data.group = p_group;
 
-	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
+#if ENABLE_SHADER_CACHE
+	// The cache is read by the tasks too: with many variants it can take a good part of a second, and whoever calls this
+	// (usually the rendering thread) only needs to wait for it when the shader is actually needed.
+	if (shader_cache_user_dir_valid || shader_cache_res_dir_valid) {
+		String api_safe_name = String(RD::get_singleton()->get_device_api_name()).validate_filename().to_lower();
+		String relative_path = _get_cache_file_relative_path(p_version, p_group, api_safe_name);
+		if (shader_cache_user_dir_valid) {
+			compile_data.user_cache_path = shader_cache_user_dir.path_join(relative_path);
+		}
+		if (shader_cache_res_dir_valid) {
+			compile_data.res_cache_path = shader_cache_res_dir.path_join(relative_path);
+		}
+	}
+#endif
+
+	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_load_or_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
 	p_version->group_compilation_tasks.write[p_group] = group_task;
 }
 
@@ -741,10 +737,12 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 		return;
 	}
 	WorkerThreadPool::GroupID group_task = p_version->group_compilation_tasks[p_group];
+	WorkerThreadPool::get_singleton()->take_part_in_group_task(group_task);
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
 
 	bool all_valid = true;
+	bool any_compiled = false;
 
 	for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
 		int variant_id = group_to_variant_map[p_group][i];
@@ -755,9 +753,21 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 			all_valid = false;
 			break;
 		}
+		if (p_version->variants_compiled[variant_id]) {
+			any_compiled = true;
+		}
 	}
 
 	if (!all_valid) {
+		// All the groups are about to be cleared, so none of them may still be at it.
+		for (int i = 0; i < p_version->group_compilation_tasks.size(); i++) {
+			if (p_version->group_compilation_tasks[i] != 0) {
+				WorkerThreadPool::get_singleton()->take_part_in_group_task(p_version->group_compilation_tasks[i]);
+				WorkerThreadPool::get_singleton()->wait_for_group_task_completion(p_version->group_compilation_tasks[i]);
+				p_version->group_compilation_tasks.write[i] = 0;
+			}
+		}
+
 		// Clear versions if they exist.
 		for (int i = 0; i < variant_defines.size(); i++) {
 			if (!variants_enabled[i] || !group_enabled[variant_defines[i].group]) {
@@ -770,10 +780,11 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 
 		p_version->variants.clear();
 		p_version->variant_data.clear();
+		p_version->valid = false; // Another group may have been finished before this one.
 		return;
 	}
 #if ENABLE_SHADER_CACHE
-	else if (shader_cache_user_dir_valid) {
+	else if (shader_cache_user_dir_valid && any_compiled) {
 		_save_to_cache(p_version, p_group);
 	}
 #endif
