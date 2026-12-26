@@ -9,6 +9,10 @@ on:
       version:
         description: "Package version (must go up each time)"
         default: "0.1.1.0"
+      try_it:
+        description: "Also start the package on the build machine and print its log"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -129,3 +133,10 @@ jobs:
           name: package
           path: package
           retention-days: 30
+
+      - name: Try it here
+        if: ${{ inputs.try_it }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./xbox/try.ps1 -Package package
