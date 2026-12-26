@@ -8343,6 +8343,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	Error err;
 	RenderingContextDriver::SurfaceID main_surface = 0;
 	is_main_instance = (singleton == this) && (p_main_window != DisplayServerEnums::INVALID_WINDOW_ID);
+#ifdef UWP_ENABLED
+	// Two command buffers mean that the queue signals and waits for a semaphore of its own in the middle of each picture.
+	// Now and then it seems to have waited forever there. A swap chain here has nothing to wait for that would make
+	// the second one worth it.
+	split_swapchain_into_its_own_cmd_buffer = OS::get_singleton()->has_environment("GODOT_RD_SPLIT_SWAPCHAIN");
+#endif
+
 	if (p_main_window != DisplayServerEnums::INVALID_WINDOW_ID) {
 		// Retrieve the surface from the main window if it was specified.
 		main_surface = p_context->surface_get_from_window(p_main_window);
