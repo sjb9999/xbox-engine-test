@@ -392,13 +392,13 @@ int main() {
 				device5->RemoveDevice();
 			}
 		});
-		rig.wait(frame);
+		CHECK(rig.wait(frame));
 		later.join();
 		CHECK(given_up == 0);
-	}
 
-	printf("\n%s, %d failures\n", failures ? "FAILED" : "All well", failures);
-	fflush(stdout);
-	TerminateProcess(GetCurrentProcess(), failures ? 1 : 0); // The device is lost, nothing to tidy up.
+		// The software adapter goes on with what it has even now, so nothing may be freed.
+		printf("\n%s, %d failures\n", failures ? "FAILED" : "All well", failures);
+		TerminateProcess(GetCurrentProcess(), failures ? 1 : 0);
+	}
 	return 1;
 }
