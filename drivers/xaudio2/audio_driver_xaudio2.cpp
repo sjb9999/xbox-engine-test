@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/math/math_funcs_binary.h"
 #include "core/os/os.h"
+#include "core/string/print_string.h"
 
 SafeNumeric<uint32_t> AudioDriverXAudio2::run_out_count;
 SafeNumeric<uint64_t> AudioDriverXAudio2::longest_mix_usec;
@@ -88,7 +89,9 @@ void AudioDriverXAudio2::thread_func(void *p_udata) {
 
 #ifdef UWP_ENABLED
 	// It has little to do, but a few milliseconds late are heard.
-	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	const bool raised = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	print_line(vformat("XAudio2: %d buffers of %d frames at %d Hz, up to %d ms ahead. The mixing thread's priority is %d%s.", (int)AUDIO_BUFFERS, ad->buffer_size, ad->mix_rate,
+			AUDIO_BUFFERS * ad->buffer_size * 1000 / (int)ad->mix_rate, GetThreadPriority(GetCurrentThread()), raised ? "" : " (it couldn't be raised)"));
 #endif
 	bool submitted = false;
 
