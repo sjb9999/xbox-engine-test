@@ -379,6 +379,42 @@ static void write_local_flag(const wchar_t *p_name, const char *p_text) {
 	CloseHandle(file);
 }
 
+// Finished pipelines are kept between runs in <LocalState>\\pipelines. What to do with them is a word in
+// <LocalState>\\options.txt, among others that aren't for the engine: "keep", "nokeep", "keep=write1"...
+static void set_up_pipeline_store() {
+	std::string word;
+	HANDLE file = CreateFileW((std::wstring(uwp::get_local_dir()) + L"options.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file != INVALID_HANDLE_VALUE) {
+		char buffer[1024] = {};
+		DWORD read = 0;
+		if (!ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr)) {
+			read = 0;
+		}
+		CloseHandle(file);
+		const std::string text(buffer, read);
+		const char *spaces = " ,;\r\n\t";
+		size_t start = text.find_first_not_of(spaces);
+		while (start != std::string::npos) {
+			const size_t end = text.find_first_of(spaces, start);
+			const std::string one = text.substr(start, end == std::string::npos ? end : end - start);
+			if (one == "keep" || one == "nokeep" || one.compare(0, 5, "keep=") == 0) {
+				word = one;
+			}
+			start = end == std::string::npos ? end : text.find_first_not_of(spaces, end);
+		}
+	}
+
+	wchar_t full_name[PACKAGE_FULL_NAME_MAX_LENGTH + 1] = {};
+	UINT32 length = PACKAGE_FULL_NAME_MAX_LENGTH + 1;
+	if (GetCurrentPackageFullName(&length, full_name) != ERROR_SUCCESS) {
+		return; // Kept pipelines must never outlive the version that wrote them.
+	}
+	const std::wstring version = std::wstring(full_name) + L"|" + uwp::get_system_version();
+	SetEnvironmentVariableW(L"GODOT_D3D12_PIPELINE_STORE", (std::wstring(uwp::get_local_dir()) + L"pipelines\\").c_str());
+	SetEnvironmentVariableW(L"GODOT_D3D12_PIPELINE_STORE_VERSION", version.c_str());
+	SetEnvironmentVariableW(L"GODOT_D3D12_PIPELINE_STORE_WORD", word.empty() ? nullptr : std::wstring(word.begin(), word.end()).c_str());
+}
+
 // Runs the engine on the UI thread once the CoreWindow exists.
 static int godot_uwp_main() {
 	boot_log("godot_uwp_main: entered");
@@ -425,6 +461,7 @@ static int godot_uwp_main() {
 		SetEnvironmentVariableW(L"GODOT_D3D12_BREADCRUMBS", L"1");
 		boot_log("GPU breadcrumbs requested");
 	}
+	set_up_pipeline_store();
 	const std::string gpu_validation = read_local_flag(L"gpu_validation.txt");
 	if (gpu_validation == "on" || gpu_validation == "gbv") {
 		args_storage.push_back("--gpu-validation");

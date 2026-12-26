@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
+#include "core/version.h"
 #include "drivers/d3d12/d3d12_hooks.h"
 #include "drivers/d3d12/rendering_context_driver_d3d12.h"
 
@@ -2549,6 +2550,8 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		if (!SUCCEEDED(res)) {
 			print_verbose(vformat("D3D12: Presenting swapchain failed with error 0x%08ux.", (uint64_t)res));
 			any_present_failed = true;
+		} else {
+			PipelineStoreD3D12::presented();
 		}
 	}
 
@@ -4460,7 +4463,15 @@ static HRESULT _create_pipeline_guarded(ID3D12Device2 *p_device, const D3D12_PIP
 }
 #endif
 
-ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(uint64_t p_key, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result) {
+static HRESULT _create_pipeline(ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC *p_desc, ID3D12PipelineState **r_pso) {
+#ifdef UWP_ENABLED
+	return _create_pipeline_guarded(p_device, p_desc, r_pso);
+#else
+	return p_device->CreatePipelineState(p_desc, IID_PPV_ARGS(r_pso));
+#endif
+}
+
+ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(uint64_t p_key, uint64_t p_check, uint64_t p_root_signature_hash, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, D3D12_CACHED_PIPELINE_STATE *p_cached, HRESULT &r_result) {
 	wchar_t name[20];
 	swprintf(name, 20, L"%016llx", (unsigned long long)p_key);
 	ComPtr<ID3D12PipelineState> pso;
@@ -4471,15 +4482,29 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(
 			return pso;
 		}
 	}
-	const uint64_t started = OS::get_singleton()->get_ticks_usec();
-#ifdef UWP_ENABLED
-	r_result = _create_pipeline_guarded(p_device, &p_desc, pso.GetAddressOf());
-#else
-	r_result = p_device->CreatePipelineState(&p_desc, IID_PPV_ARGS(pso.GetAddressOf()));
-#endif
+	const PipelineStoreD3D12::Key store_key = { p_key, p_check, p_root_signature_hash };
+	std::vector<uint8_t> kept;
+	uint32_t kept_compile_msec = 0;
+	uint64_t started = OS::get_singleton()->get_ticks_usec();
+	if (pipeline_store.load(store_key, kept, kept_compile_msec)) {
+		p_cached->pCachedBlob = kept.data();
+		p_cached->CachedBlobSizeInBytes = kept.size();
+		r_result = _create_pipeline(p_device, &p_desc, pso.GetAddressOf());
+		*p_cached = {};
+		pipeline_store.loaded(store_key, r_result, OS::get_singleton()->get_ticks_usec() - started, kept.size(), kept_compile_msec);
+		if (SUCCEEDED(r_result)) {
+			return pso;
+		}
+		pso.Reset();
+		started = OS::get_singleton()->get_ticks_usec();
+	}
+	r_result = _create_pipeline(p_device, &p_desc, pso.GetAddressOf());
 	const uint64_t took = OS::get_singleton()->get_ticks_usec() - started;
 	if (took > 100000) {
 		print_line(vformat("D3D12: pipeline %s compiled in %d ms%s", String(name), took / 1000, pipeline_library ? ", now cached" : ""));
+	}
+	if (SUCCEEDED(r_result)) {
+		pipeline_store.save(store_key, pso.Get(), uint32_t(took / 1000));
 	}
 	if (SUCCEEDED(r_result) && pipeline_library) {
 		MutexLock lock(pipeline_library_mutex);
@@ -4490,7 +4515,7 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(
 
 // Hands over the pipeline if there's already one just like it, waiting for it if it's still being compiled by another thread.
 // Otherwise compiles it. The lock is never held while compiling.
-ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_shared(uint64_t p_key, uint64_t p_check, ID3D12RootSignature *p_root_signature, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result, SharedPipeline *&r_shared) {
+ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_shared(uint64_t p_key, uint64_t p_check, ID3D12RootSignature *p_root_signature, uint64_t p_root_signature_hash, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, D3D12_CACHED_PIPELINE_STATE *p_cached, HRESULT &r_result, SharedPipeline *&r_shared) {
 	r_shared = nullptr;
 
 	SharedPipeline *shared = nullptr;
@@ -4520,7 +4545,7 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_shared(
 
 	if (!shared) {
 		// Only one of the two hashes is the same. As good as impossible, but the wrong pipeline would be worse than a slow one.
-		return _pipeline_create_cached(p_key, p_device, p_desc, r_result);
+		return _pipeline_create_cached(p_key, p_check, p_root_signature_hash, p_device, p_desc, p_cached, r_result);
 	}
 
 	if (found) {
@@ -4538,7 +4563,7 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_shared(
 	}
 
 	const uint64_t started = OS::get_singleton()->get_ticks_usec();
-	ComPtr<ID3D12PipelineState> pso = _pipeline_create_cached(p_key, p_device, p_desc, r_result);
+	ComPtr<ID3D12PipelineState> pso = _pipeline_create_cached(p_key, p_check, p_root_signature_hash, p_device, p_desc, p_cached, r_result);
 	const uint64_t took = OS::get_singleton()->get_ticks_usec() - started;
 	{
 		MutexLock lock(shared_pipelines_mutex);
@@ -5729,7 +5754,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		PipelineKey key = _graphics_pipeline_key(pipeline_desc);
 		const uint64_t name = key.hash;
 		key.value(shader_info_in->root_signature_hash);
-		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), device_2.Get(), pssd, res, shared);
+		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), shader_info_in->root_signature_hash, device_2.Get(), pssd, &pipeline_desc.CachedPSO, res, shared);
 	} else {
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
 		res = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
@@ -5882,7 +5907,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 		key.shader(*&pipeline_desc.CS);
 		const uint64_t name = key.hash;
 		key.value(shader_info_in->root_signature_hash);
-		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), device_2.Get(), pssd, res, shared);
+		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), shader_info_in->root_signature_hash, device_2.Get(), pssd, &pipeline_desc.CachedPSO, res, shared);
 	} else {
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
 		res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
@@ -6424,6 +6449,8 @@ RenderingDeviceDriverD3D12::RenderingDeviceDriverD3D12(RenderingContextDriverD3D
 }
 
 RenderingDeviceDriverD3D12::~RenderingDeviceDriverD3D12() {
+	pipeline_store.close(); // It uses the device and the pipelines.
+
 	for (const KeyValue<uint64_t, SharedPipeline *> &E : shared_pipelines) {
 		memdelete(E.value);
 	}
@@ -6910,5 +6937,38 @@ Error RenderingDeviceDriverD3D12::initialize(uint32_t p_device_index, uint32_t p
 	}
 #endif
 
+	_open_pipeline_store();
+
 	return OK;
+}
+
+// Finished pipelines are kept between runs if the platform says where (see PipelineStoreD3D12).
+void RenderingDeviceDriverD3D12::_open_pipeline_store() {
+	const OS *os = OS::get_singleton();
+	if (!os->has_environment("GODOT_D3D12_PIPELINE_STORE")) {
+		return;
+	}
+
+	DXGI_ADAPTER_DESC adapter_desc = {};
+	if (FAILED(adapter->GetDesc(&adapter_desc))) {
+		return; // Not knowing what the pipelines are for, they can't be kept.
+	}
+	D3D12_FEATURE_DATA_SHADER_CACHE shader_cache = {};
+	const HRESULT res = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_CACHE, &shader_cache, sizeof(shader_cache));
+	LARGE_INTEGER driver_version = {};
+	adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver_version);
+
+	const String identity = vformat("%s|%s|%x-%x-%x-%x|%x|%d", String(GODOT_VERSION_HASH), os->get_environment("GODOT_D3D12_PIPELINE_STORE_VERSION"),
+			(uint64_t)adapter_desc.VendorId, (uint64_t)adapter_desc.DeviceId, (uint64_t)adapter_desc.SubSysId, (uint64_t)adapter_desc.Revision,
+			(int64_t)driver_version.QuadPart, (uint64_t)sizeof(CD3DX12_PIPELINE_STATE_STREAM1));
+	print_line(vformat("Pipeline store: shader cache support 0x%x%s, for %s.", (uint64_t)shader_cache.SupportFlags, SUCCEEDED(res) ? "" : " (not known)", identity));
+
+	const Char16String directory = os->get_environment("GODOT_D3D12_PIPELINE_STORE").utf16();
+	PipelineStoreD3D12::Settings settings;
+	settings.directory = std::wstring((const wchar_t *)directory.get_data(), directory.length());
+	settings.identity = identity.utf8().get_data();
+	settings.word = os->get_environment("GODOT_D3D12_PIPELINE_STORE_WORD").utf8().get_data();
+	settings.device = device.Get();
+	settings.log = [](const char *p_line) { print_line(String::utf8(p_line)); };
+	pipeline_store.open(settings);
 }

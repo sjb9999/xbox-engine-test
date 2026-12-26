@@ -42,6 +42,7 @@
 #include "servers/rendering/rendering_device.h"
 
 #ifdef D3D12_ENABLED
+#include "drivers/d3d12/pipeline_store_d3d12.h"
 #include "drivers/d3d12/rendering_context_driver_d3d12.h"
 #endif
 
@@ -243,6 +244,11 @@ void DisplayServerUWP::_handle_event(const uwp::Event &p_event) {
 			}
 			focused = p_event.a != 0;
 			print_verbose(vformat("UWP: window focus %s", focused ? "in" : "out"));
+#ifdef D3D12_ENABLED
+			if (!focused) {
+				PipelineStoreD3D12::focus_lost();
+			}
+#endif
 			_send_window_event(focused ? DisplayServerEnums::WINDOW_EVENT_FOCUS_IN : DisplayServerEnums::WINDOW_EVENT_FOCUS_OUT);
 			break;
 
@@ -328,6 +334,11 @@ void DisplayServerUWP::_process_gamepads() {
 		// Windows.Gaming.Input reports +1 as "up" on Y axes; Godot expects +1 as "down".
 		// no dead zone here (the game has its own; fine steering needs the small movements).
 		const float values[6] = { cur.left_x, -cur.left_y, cur.right_x, -cur.right_y, cur.left_trigger, cur.right_trigger };
+#ifdef D3D12_ENABLED
+		if (cur.left_trigger > 0.1f || cur.right_trigger > 0.1f) {
+			PipelineStoreD3D12::hold(); // Somebody is playing.
+		}
+#endif
 		const JoyAxis axes[6] = { JoyAxis::LEFT_X, JoyAxis::LEFT_Y, JoyAxis::RIGHT_X, JoyAxis::RIGHT_Y, JoyAxis::TRIGGER_LEFT, JoyAxis::TRIGGER_RIGHT };
 		for (int a = 0; a < 6; a++) {
 			const float v = values[a];

@@ -37,6 +37,7 @@
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
 #include "core/templates/self_list.h"
+#include "drivers/d3d12/pipeline_store_d3d12.h"
 #include "drivers/d3d12/rendering_shader_container_d3d12.h"
 #include "servers/rendering/rendering_device_driver.h"
 
@@ -158,9 +159,11 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 	uint64_t last_idle_shared_pipeline = 0;
 	BinaryMutex shared_pipelines_mutex;
 	ConditionVariable shared_pipelines_cond_var;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_shared(uint64_t p_key, uint64_t p_check, ID3D12RootSignature *p_root_signature, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result, SharedPipeline *&r_shared);
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_shared(uint64_t p_key, uint64_t p_check, ID3D12RootSignature *p_root_signature, uint64_t p_root_signature_hash, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, D3D12_CACHED_PIPELINE_STATE *p_cached, HRESULT &r_result, SharedPipeline *&r_shared);
 	void _pipeline_release_shared(SharedPipeline *p_shared);
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_cached(uint64_t p_key, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, HRESULT &r_result);
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_cached(uint64_t p_key, uint64_t p_check, uint64_t p_root_signature_hash, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, D3D12_CACHED_PIPELINE_STATE *p_cached, HRESULT &r_result);
+	PipelineStoreD3D12 pipeline_store;
+	void _open_pipeline_store();
 	D3D12_HEAP_TYPE dynamic_persistent_upload_heap = D3D12_HEAP_TYPE_UPLOAD;
 
 	struct DescriptorHeap {

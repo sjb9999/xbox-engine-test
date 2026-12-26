@@ -41,6 +41,16 @@ jobs:
           "Processors: $env:NUMBER_OF_PROCESSORS"
           "VCLibs:"; Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs*" -Recurse -Filter "*x64*.appx" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
 
+      - name: Pipeline store test
+        if: ${{ inputs.engine_run == '' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force store-test-out | Out-Null
+          cl /nologo /std:c++17 /EHsc /W3 /O2 /DNOMINMAX /DPIPELINE_STORE_TEST /Fostore-test-out\ /Festore-test-out\store_test.exe xbox\store_test\store_test.cpp drivers\d3d12\pipeline_store_d3d12.cpp d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          store-test-out\store_test.exe
+          exit $LASTEXITCODE
+
       # The packaging is tried first with a stand-in, so a mistake there shows in minutes, not hours.
       - name: Package rehearsal
         shell: pwsh

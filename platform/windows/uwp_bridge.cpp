@@ -45,6 +45,7 @@
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Storage.Pickers.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.Profile.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -501,6 +502,14 @@ bool launch_uri(const wchar_t *p_uri) {
 
 const wchar_t *get_local_dir() {
 	return g_local_dir.c_str();
+}
+
+std::wstring get_system_version() {
+	try {
+		return std::wstring(winrt::Windows::System::Profile::AnalyticsInfo::VersionInfo().DeviceFamilyVersion().c_str());
+	} catch (...) {
+		return std::wstring();
+	}
 }
 
 } // namespace uwp

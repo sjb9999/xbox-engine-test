@@ -101,6 +101,8 @@ void set_vibration(int p_pad, float p_weak, float p_strong);
 const wchar_t *get_install_dir();
 // Writable local-state directory (with trailing backslash), UTF-16.
 const wchar_t *get_local_dir();
+// Version of the system ("" if not known), UTF-16.
+std::wstring get_system_version();
 
 // System pickers (full-screen, gamepad-friendly on Xbox). The result arrives as a PICKED event.
 void pick_folder();
