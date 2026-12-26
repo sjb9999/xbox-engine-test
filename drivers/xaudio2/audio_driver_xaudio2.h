@@ -42,7 +42,12 @@
 
 class AudioDriverXAudio2 : public AudioDriver {
 	enum {
+#ifdef UWP_ENABLED
+		// Consoles are often busy on every core (e.g., compiling pipelines), so there's more in store: about 35 ms instead of 12.
+		AUDIO_BUFFERS = 4
+#else
 		AUDIO_BUFFERS = 2
+#endif
 	};
 
 	struct XAudio2DriverVoiceCallback : public IXAudio2VoiceCallback {
@@ -95,6 +100,10 @@ class AudioDriverXAudio2 : public AudioDriver {
 	XAudio2DriverVoiceCallback voice_callback;
 
 public:
+	// Since the start, for whoever wants to log it (the audio thread itself has no time to).
+	static SafeNumeric<uint32_t> run_out_count; // Times that nothing was left to be played.
+	static SafeNumeric<uint64_t> longest_mix_usec; // Waiting for the lock included.
+
 	virtual const char *get_name() const override {
 		return "XAudio2";
 	}

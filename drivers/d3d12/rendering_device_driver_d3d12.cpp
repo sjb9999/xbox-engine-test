@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/version.h"
 #include "drivers/d3d12/d3d12_hooks.h"
@@ -4463,6 +4464,28 @@ static HRESULT _create_pipeline_guarded(ID3D12Device2 *p_device, const D3D12_PIP
 }
 #endif
 
+#ifdef UWP_ENABLED
+// Compiling can keep every core busy for seconds. On threads whose only purpose it is, it gives way to sound, drawing and the game.
+struct CompilePriority {
+	int previous = THREAD_PRIORITY_ERROR_RETURN;
+
+	CompilePriority() {
+		const WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		if (pool && pool->get_thread_index() != -1 && !pool->is_caller_running_pump_task()) {
+			previous = GetThreadPriority(GetCurrentThread());
+			if (previous != THREAD_PRIORITY_ERROR_RETURN) {
+				SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+			}
+		}
+	}
+	~CompilePriority() {
+		if (previous != THREAD_PRIORITY_ERROR_RETURN) {
+			SetThreadPriority(GetCurrentThread(), previous);
+		}
+	}
+};
+#endif
+
 static HRESULT _create_pipeline(ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC *p_desc, ID3D12PipelineState **r_pso) {
 #ifdef UWP_ENABLED
 	return _create_pipeline_guarded(p_device, p_desc, r_pso);
@@ -4498,7 +4521,12 @@ ComPtr<ID3D12PipelineState> RenderingDeviceDriverD3D12::_pipeline_create_cached(
 		pso.Reset();
 		started = OS::get_singleton()->get_ticks_usec();
 	}
-	r_result = _create_pipeline(p_device, &p_desc, pso.GetAddressOf());
+	{
+#ifdef UWP_ENABLED
+		CompilePriority compile_priority;
+#endif
+		r_result = _create_pipeline(p_device, &p_desc, pso.GetAddressOf());
+	}
 	const uint64_t took = OS::get_singleton()->get_ticks_usec() - started;
 	if (took > 100000) {
 		print_line(vformat("D3D12: pipeline %s compiled in %d ms%s", String(name), took / 1000, pipeline_library ? ", now cached" : ""));

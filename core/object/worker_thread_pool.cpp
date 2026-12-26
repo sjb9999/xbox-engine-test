@@ -859,6 +859,11 @@ int WorkerThreadPool::get_thread_index() const {
 	return thread_ids.has(tid) ? thread_ids[tid] : -1;
 }
 
+bool WorkerThreadPool::is_caller_running_pump_task() const {
+	const int th_index = get_thread_index();
+	return th_index != -1 && threads[th_index].has_pump_task;
+}
+
 WorkerThreadPool::TaskID WorkerThreadPool::get_caller_task_id() const {
 	int th_index = get_thread_index();
 	if (th_index != -1 && threads[th_index].current_task) {

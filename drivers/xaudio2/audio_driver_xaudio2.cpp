@@ -32,6 +32,10 @@
 
 #include "core/config/engine.h"
 #include "core/math/math_funcs_binary.h"
+#include "core/os/os.h"
+
+SafeNumeric<uint32_t> AudioDriverXAudio2::run_out_count;
+SafeNumeric<uint64_t> AudioDriverXAudio2::longest_mix_usec;
 
 Error AudioDriverXAudio2::init() {
 	active.clear();
@@ -82,13 +86,23 @@ Error AudioDriverXAudio2::init() {
 void AudioDriverXAudio2::thread_func(void *p_udata) {
 	AudioDriverXAudio2 *ad = static_cast<AudioDriverXAudio2 *>(p_udata);
 
+#ifdef UWP_ENABLED
+	// It has little to do, but a few milliseconds late are heard.
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#endif
+	bool submitted = false;
+
 	while (!ad->exit_thread.is_set()) {
 		if (!ad->active.is_set()) {
 			for (int i = 0; i < AUDIO_BUFFERS; i++) {
 				ad->xaudio_buffer[i].Flags = XAUDIO2_END_OF_STREAM;
 			}
+#ifdef UWP_ENABLED
+			Sleep(1); // Not to keep a core from everybody else.
+#endif
 
 		} else {
+			const uint64_t mix_started = OS::get_singleton()->get_ticks_usec();
 			ad->lock();
 			ad->start_counting_ticks();
 
@@ -96,6 +110,7 @@ void AudioDriverXAudio2::thread_func(void *p_udata) {
 
 			ad->stop_counting_ticks();
 			ad->unlock();
+			longest_mix_usec.exchange_if_greater(OS::get_singleton()->get_ticks_usec() - mix_started);
 
 			for (int i = 0; i < ad->buffer_size * ad->channels; i++) {
 				ad->samples_out[ad->current_buffer][i] = ad->samples_in[i] >> 16;
@@ -105,11 +120,17 @@ void AudioDriverXAudio2::thread_func(void *p_udata) {
 			ad->xaudio_buffer[ad->current_buffer].AudioBytes = ad->buffer_size * ad->channels * sizeof(int16_t);
 			ad->xaudio_buffer[ad->current_buffer].pAudioData = (const BYTE *)(ad->samples_out[ad->current_buffer]);
 			ad->xaudio_buffer[ad->current_buffer].PlayBegin = 0;
+
+			XAUDIO2_VOICE_STATE state;
+			ad->source_voice->GetState(&state);
+			if (submitted && state.BuffersQueued == 0) {
+				run_out_count.increment();
+			}
+			submitted = true;
 			ad->source_voice->SubmitSourceBuffer(&(ad->xaudio_buffer[ad->current_buffer]));
 
 			ad->current_buffer = (ad->current_buffer + 1) % AUDIO_BUFFERS;
 
-			XAUDIO2_VOICE_STATE state;
 			while (ad->source_voice->GetState(&state), state.BuffersQueued > AUDIO_BUFFERS - 1) {
 				WaitForSingleObject(ad->voice_callback.buffer_end_event, INFINITE);
 			}

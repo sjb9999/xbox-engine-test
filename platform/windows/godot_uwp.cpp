@@ -286,6 +286,10 @@ static void start_hang_watchdog() {
 		ULONGLONG next_memory_log = last_change + 15000;
 		bool reported = false;
 		bool renderer_works = false;
+#ifdef XAUDIO2_ENABLED
+		uint32_t sound_run_out = 0;
+		ULONGLONG next_sound_log = 0;
+#endif
 		while (true) {
 			Sleep(500);
 			const uint64_t frames = Engine::get_singleton()->get_process_frames();
@@ -307,6 +311,16 @@ static void start_hang_watchdog() {
 				log_video_memory("running");
 				next_memory_log = now + 60000;
 			}
+#ifdef XAUDIO2_ENABLED
+			const uint32_t run_out = AudioDriverXAudio2::run_out_count.get();
+			if (run_out != sound_run_out && now >= next_sound_log) {
+				char line[160];
+				snprintf(line, sizeof(line), "sound: ran out %u times (%u in all), longest mix %.1f ms", run_out - sound_run_out, run_out, AudioDriverXAudio2::longest_mix_usec.get() / 1000.0);
+				boot_log(line);
+				sound_run_out = run_out;
+				next_sound_log = now + 2000;
+			}
+#endif
 			if (frames != last_frames) {
 				if (reported) {
 					char line[128];

@@ -286,6 +286,7 @@ public:
 
 	static WorkerThreadPool *get_singleton() { return singleton; }
 	int get_thread_index() const;
+	bool is_caller_running_pump_task() const;
 	TaskID get_caller_task_id() const;
 	GroupID get_caller_group_id() const;
 
