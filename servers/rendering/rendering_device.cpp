@@ -2145,6 +2145,10 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 	for (uint32_t pass = 0; pass < 2; pass++) {
 		const bool copy_pass = (pass == 1);
 		if (copy_pass) {
+			// Only the last worker is remembered. The one with the layer before is made to be submitted with the next frame,
+			// or its copy could come after the first use of the texture, or even after the texture is gone.
+			_check_transfer_worker_texture(texture);
+
 			transfer_worker = _acquire_transfer_worker(staging_local_offset, required_align, staging_worker_offset);
 			texture->transfer_worker_index = transfer_worker->index;
 
