@@ -843,6 +843,8 @@ public:
 	/**** DEBUG *****/
 	/****************/
 	virtual void command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) = 0;
+	// What the last one was inserted for has been recorded.
+	virtual void command_end_breadcrumb(CommandBufferID p_cmd_buffer) {}
 
 	/********************/
 	/**** SUBMISSION ****/

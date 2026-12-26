@@ -1138,7 +1138,13 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 				}
 
 				const RecordedComputeListCommand *compute_list_command = reinterpret_cast<const RecordedComputeListCommand *>(command);
+#ifdef UWP_ENABLED
+				driver->command_insert_breadcrumb(r_command_buffer, RDD::BreadcrumbMarker::COMPUTE_PASS);
+#endif
 				_run_compute_list_command(r_command_buffer, compute_list_command->instruction_data(), compute_list_command->instruction_data_size);
+#ifdef UWP_ENABLED
+				driver->command_end_breadcrumb(r_command_buffer);
+#endif
 			} break;
 			case RecordedCommand::TYPE_DRAW_LIST: {
 				if (driver_workarounds.avoid_compute_after_draw) {
@@ -1183,6 +1189,9 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 					_run_draw_list_command(r_command_buffer, draw_list_command->instruction_data(), draw_list_command->instruction_data_size);
 					driver->command_end_render_pass(r_command_buffer);
 				}
+#ifdef UWP_ENABLED
+				driver->command_end_breadcrumb(r_command_buffer);
+#endif
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_CLEAR_COLOR: {
 				const RecordedTextureClearColorCommand *texture_clear_color_command = reinterpret_cast<const RecordedTextureClearColorCommand *>(command);

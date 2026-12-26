@@ -358,6 +358,7 @@ public:
 		UI_PASS = 11u << 16u,
 		// Other
 		DEBUG_PASS = 12u << 16u,
+		COMPUTE_PASS = 13u << 16u,
 	};
 
 	enum CompareOperator {

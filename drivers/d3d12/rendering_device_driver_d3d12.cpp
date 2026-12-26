@@ -2415,6 +2415,9 @@ RDD::FenceID RenderingDeviceDriverD3D12::fence_create() {
 	FenceInfo *fence = memnew(FenceInfo);
 	fence->d3d_fence = d3d_fence;
 	fence->event_handle = event_handle;
+#ifdef UWP_ENABLED
+	gpu_watch.fence_created(d3d_fence.Get(), false);
+#endif
 	return FenceID(fence);
 }
 
@@ -2422,20 +2425,12 @@ Error RenderingDeviceDriverD3D12::fence_wait(FenceID p_fence) {
 	DrawTrace::Scope trace_scope(DrawTrace::KIND_GPU);
 
 	FenceInfo *fence = (FenceInfo *)(p_fence.id);
-	fence->d3d_fence->SetEventOnCompletion(fence->fence_value, fence->event_handle);
 #ifdef UWP_ENABLED
-	// A wait that never ends froze Socket now and then on Xbox. Say where the GPU stands when it
-	// takes too long: stuck short of the value (hung, or a signal never queued) or removed.
-	DWORD res = WaitForSingleObjectEx(fence->event_handle, 3000, FALSE);
-	if (res == WAIT_TIMEOUT) {
-		ERR_PRINT(vformat("D3D12: fence wait over 3 s: waiting for %d, GPU at %d, device %s.", (int64_t)fence->fence_value,
-				(int64_t)fence->d3d_fence->GetCompletedValue(), vformat("0x%08ux", (uint64_t)device->GetDeviceRemovedReason())));
-		if (breadcrumb_mapped) {
-			_log_breadcrumbs();
-		}
-		res = WaitForSingleObjectEx(fence->event_handle, INFINITE, FALSE);
-	}
+	// A wait that never ends has frozen the picture for good now and then. The watch says where the GPU
+	// stands when it takes too long, and helps if it can.
+	DWORD res = gpu_watch.wait(fence->d3d_fence.Get(), fence->fence_value, fence->event_handle) ? WAIT_OBJECT_0 : WAIT_FAILED;
 #else
+	fence->d3d_fence->SetEventOnCompletion(fence->fence_value, fence->event_handle);
 	DWORD res = WaitForSingleObjectEx(fence->event_handle, INFINITE, FALSE);
 #endif
 #ifdef PIX_ENABLED
@@ -2447,6 +2442,9 @@ Error RenderingDeviceDriverD3D12::fence_wait(FenceID p_fence) {
 
 void RenderingDeviceDriverD3D12::fence_free(FenceID p_fence) {
 	FenceInfo *fence = (FenceInfo *)(p_fence.id);
+#ifdef UWP_ENABLED
+	gpu_watch.fence_freed(fence->d3d_fence.Get());
+#endif
 	CloseHandle(fence->event_handle);
 	memdelete(fence);
 }
@@ -2462,11 +2460,17 @@ RDD::SemaphoreID RenderingDeviceDriverD3D12::semaphore_create() {
 
 	SemaphoreInfo *semaphore = memnew(SemaphoreInfo);
 	semaphore->d3d_fence = d3d_fence;
+#ifdef UWP_ENABLED
+	gpu_watch.fence_created(d3d_fence.Get(), true);
+#endif
 	return SemaphoreID(semaphore);
 }
 
 void RenderingDeviceDriverD3D12::semaphore_free(SemaphoreID p_semaphore) {
 	SemaphoreInfo *semaphore = (SemaphoreInfo *)(p_semaphore.id);
+#ifdef UWP_ENABLED
+	gpu_watch.fence_freed(semaphore->d3d_fence.Get());
+#endif
 	memdelete(semaphore);
 }
 
@@ -2519,10 +2523,20 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 	CommandQueueInfo *command_queue = (CommandQueueInfo *)(p_cmd_queue.id);
 #ifdef UWP_ENABLED
 	MutexLock submit_lock(command_queue->submit_mutex);
+	thread_local std::vector<GpuWatchD3D12::Point> watch_waits;
+	thread_local std::vector<uint32_t> watch_slots;
+	thread_local std::vector<GpuWatchD3D12::Point> watch_signals;
+	watch_waits.clear();
+	watch_slots.clear();
+	watch_signals.clear();
+	gpu_watch.lock();
 #endif
 	for (uint32_t i = 0; i < p_wait_semaphores.size(); i++) {
 		const SemaphoreInfo *semaphore = (const SemaphoreInfo *)(p_wait_semaphores[i].id);
 		command_queue->d3d_queue->Wait(semaphore->d3d_fence.Get(), semaphore->fence_value);
+#ifdef UWP_ENABLED
+		watch_waits.push_back({ semaphore->d3d_fence.Get(), semaphore->fence_value });
+#endif
 	}
 
 	if (p_cmd_buffers.size() > 0) {
@@ -2531,6 +2545,9 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		for (uint32_t i = 0; i < p_cmd_buffers.size(); i++) {
 			const CommandBufferInfo *cmd_buf_info = (const CommandBufferInfo *)(p_cmd_buffers[i].id);
 			command_lists[i] = cmd_buf_info->cmd_list.Get();
+#ifdef UWP_ENABLED
+			watch_slots.push_back(cmd_buf_info->watch_slot);
+#endif
 		}
 
 		command_queue->d3d_queue->ExecuteCommandLists(command_lists.size(), command_lists.ptr());
@@ -2539,14 +2556,26 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 			SemaphoreInfo *semaphore = (SemaphoreInfo *)(p_cmd_semaphores[i].id);
 			semaphore->fence_value++;
 			command_queue->d3d_queue->Signal(semaphore->d3d_fence.Get(), semaphore->fence_value);
+#ifdef UWP_ENABLED
+			watch_signals.push_back({ semaphore->d3d_fence.Get(), semaphore->fence_value });
+#endif
 		}
 
 		if (p_cmd_fence) {
 			FenceInfo *fence = (FenceInfo *)(p_cmd_fence.id);
 			fence->fence_value++;
 			command_queue->d3d_queue->Signal(fence->d3d_fence.Get(), fence->fence_value);
+#ifdef UWP_ENABLED
+			watch_signals.push_back({ fence->d3d_fence.Get(), fence->fence_value });
+#endif
 		}
 	}
+#ifdef UWP_ENABLED
+	if (!watch_waits.empty() || !watch_slots.empty()) {
+		gpu_watch.submitted(watch_waits, watch_slots, watch_signals);
+	}
+	gpu_watch.unlock();
+#endif
 
 	DrawTrace::Scope trace_scope(DrawTrace::KIND_PRESENT);
 	HRESULT res;
@@ -2598,6 +2627,9 @@ void RenderingDeviceDriverD3D12::command_pool_free(CommandPoolID p_cmd_pool) {
 		cmd_buf_info->cmd_list_7.Reset();
 		cmd_buf_info->cmd_allocator.Reset();
 
+#ifdef UWP_ENABLED
+		gpu_watch.list_freed(cmd_buf_info->watch_slot);
+#endif
 		resource_descriptor_heap_pool.free(cmd_buf_info->uav_alloc);
 		rtv_descriptor_heap_pool.free(cmd_buf_info->rtv_alloc);
 		dsv_descriptor_heap_pool.free(cmd_buf_info->dsv_alloc);
@@ -2670,6 +2702,12 @@ RDD::CommandBufferID RenderingDeviceDriverD3D12::command_buffer_create(CommandPo
 	cmd_buf_info->rtv_alloc = rtv_alloc;
 	cmd_buf_info->dsv_alloc = dsv_alloc;
 
+#ifdef UWP_ENABLED
+	if (list_type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+		cmd_buf_info->watch_slot = gpu_watch.list_created();
+	}
+#endif
+
 	// Add this command buffer to the command pool's list of command buffers.
 	command_pool->command_buffers.add(&cmd_buf_info->command_buffer_info_elem);
 
@@ -2682,6 +2720,9 @@ bool RenderingDeviceDriverD3D12::command_buffer_begin(CommandBufferID p_cmd_buff
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), false, "Reset failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
 	res = cmd_buf_info->cmd_list->Reset(cmd_buf_info->cmd_allocator.Get(), nullptr);
 	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), false, "Reset failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+#ifdef UWP_ENABLED
+	gpu_watch.list_begun(cmd_buf_info->cmd_list.Get(), cmd_buf_info->watch_slot);
+#endif
 	return true;
 }
 
@@ -2696,6 +2737,9 @@ bool RenderingDeviceDriverD3D12::command_buffer_begin_secondary(CommandBufferID 
 
 void RenderingDeviceDriverD3D12::command_buffer_end(CommandBufferID p_cmd_buffer) {
 	CommandBufferInfo *cmd_buf_info = (CommandBufferInfo *)p_cmd_buffer.id;
+#ifdef UWP_ENABLED
+	gpu_watch.list_ending(cmd_buf_info->cmd_list.Get(), cmd_buf_info->watch_slot);
+#endif
 	HRESULT res = cmd_buf_info->cmd_list->Close();
 
 	ERR_FAIL_COND_MSG(!SUCCEEDED(res), "Close failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
@@ -5311,6 +5355,9 @@ void RenderingDeviceDriverD3D12::command_render_draw(CommandBufferID p_cmd_buffe
 	_draw_crumb(cmd_buf_info, p_vertex_count, p_instance_count);
 #endif
 	cmd_buf_info->cmd_list->DrawInstanced(p_vertex_count, p_instance_count, p_base_vertex, p_first_instance);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indexed(CommandBufferID p_cmd_buffer, uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index, int32_t p_vertex_offset, uint32_t p_first_instance) {
@@ -5320,6 +5367,9 @@ void RenderingDeviceDriverD3D12::command_render_draw_indexed(CommandBufferID p_c
 	_draw_crumb(cmd_buf_info, p_index_count, p_instance_count);
 #endif
 	cmd_buf_info->cmd_list->DrawIndexedInstanced(p_index_count, p_instance_count, p_first_index, p_vertex_offset, p_first_instance);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indexed_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
@@ -5331,7 +5381,13 @@ void RenderingDeviceDriverD3D12::command_render_draw_indexed_indirect(CommandBuf
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
+#ifdef UWP_ENABLED
+	_draw_crumb(cmd_buf_info, 0, p_draw_count); // How many vertices only the GPU knows.
+#endif
 	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw_indexed.Get(), p_draw_count, indirect_buf_info->resource, p_offset, nullptr, 0);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
@@ -5345,7 +5401,13 @@ void RenderingDeviceDriverD3D12::command_render_draw_indexed_indirect_count(Comm
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
+#ifdef UWP_ENABLED
+	_draw_crumb(cmd_buf_info, 0, p_max_draw_count); // How many vertices only the GPU knows.
+#endif
 	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw_indexed.Get(), p_max_draw_count, indirect_buf_info->resource, p_offset, count_buf_info->resource, p_count_buffer_offset);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
@@ -5357,7 +5419,13 @@ void RenderingDeviceDriverD3D12::command_render_draw_indirect(CommandBufferID p_
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
+#ifdef UWP_ENABLED
+	_draw_crumb(cmd_buf_info, 0, p_draw_count); // How many vertices only the GPU knows.
+#endif
 	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw.Get(), p_draw_count, indirect_buf_info->resource, p_offset, nullptr, 0);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
@@ -5371,7 +5439,13 @@ void RenderingDeviceDriverD3D12::command_render_draw_indirect_count(CommandBuffe
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
+#ifdef UWP_ENABLED
+	_draw_crumb(cmd_buf_info, 0, p_max_draw_count); // How many vertices only the GPU knows.
+#endif
 	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.draw.Get(), p_max_draw_count, indirect_buf_info->resource, p_offset, count_buf_info->resource, p_count_buffer_offset);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) {
@@ -5828,6 +5902,9 @@ void RenderingDeviceDriverD3D12::command_bind_compute_pipeline(CommandBufferID p
 	const PipelineInfo *pipeline_info = (const PipelineInfo *)p_pipeline.id;
 	const ShaderInfo *shader_info_in = pipeline_info->shader_info;
 
+#ifdef UWP_ENABLED
+	cmd_buf_info->bound_shader_name = shader_info_in->name.get_data();
+#endif
 	if (cmd_buf_info->compute_pso != pipeline_info->pso.Get()) {
 		cmd_buf_info->cmd_list->SetPipelineState(pipeline_info->pso.Get());
 
@@ -5900,7 +5977,13 @@ void RenderingDeviceDriverD3D12::command_compute_dispatch(CommandBufferID p_cmd_
 		cmd_buf_info->cmd_list->SetComputeRoot32BitConstants(cmd_buf_info->nir_compute_runtime_data_root_param_idx, sizeof(dxil_spirv_compute_runtime_data) / sizeof(uint32_t), &runtime_data, 0);
 	}
 
+#ifdef UWP_ENABLED
+	_draw_crumb(cmd_buf_info, p_x_groups * p_y_groups * p_z_groups, 1);
+#endif
 	cmd_buf_info->cmd_list->Dispatch(p_x_groups, p_y_groups, p_z_groups);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 void RenderingDeviceDriverD3D12::command_compute_dispatch_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset) {
@@ -5911,7 +5994,13 @@ void RenderingDeviceDriverD3D12::command_compute_dispatch_indirect(CommandBuffer
 		_resource_transitions_flush(cmd_buf_info);
 	}
 
+#ifdef UWP_ENABLED
+	_draw_crumb(cmd_buf_info, 0, 1);
+#endif
 	cmd_buf_info->cmd_list->ExecuteIndirect(indirect_cmd_signatures.dispatch.Get(), 1, indirect_buf_info->resource, p_offset, nullptr, 0);
+#ifdef UWP_ENABLED
+	_draw_crumb_end(cmd_buf_info);
+#endif
 }
 
 // ----- PIPELINE -----
@@ -6153,6 +6242,23 @@ void RenderingDeviceDriverD3D12::command_insert_breadcrumb(CommandBufferID p_cmd
 #endif
 }
 
+// The list begun last is recorded (slot 4: it and all before it are done).
+void RenderingDeviceDriverD3D12::command_end_breadcrumb(CommandBufferID p_cmd_buffer) {
+#ifdef UWP_ENABLED
+	if (!breadcrumb_mapped) {
+		return;
+	}
+	const CommandBufferInfo *cmd_buf_info = (const CommandBufferInfo *)p_cmd_buffer.id;
+	ComPtr<ID3D12GraphicsCommandList2> cmd_list_2;
+	if (!SUCCEEDED(cmd_buf_info->cmd_list.As(&cmd_list_2))) {
+		return;
+	}
+	const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write = { breadcrumb_buffer->GetGPUVirtualAddress() + 16, breadcrumb_count };
+	const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+	cmd_list_2->WriteBufferImmediate(1, &write, &mode);
+#endif
+}
+
 #ifdef UWP_ENABLED
 // Each draw numbered by the GPU too (slots 2 and 3), and remembered here with its shader and sizes.
 void RenderingDeviceDriverD3D12::_draw_crumb(const CommandBufferInfo *p_cmd_buf_info, uint32_t p_count, uint32_t p_instances) {
@@ -6175,6 +6281,20 @@ void RenderingDeviceDriverD3D12::_draw_crumb(const CommandBufferInfo *p_cmd_buf_
 	cmd_list_2->WriteBufferImmediate(2, writes, modes);
 }
 
+// The draw just recorded, and all before it, are done (slot 5).
+void RenderingDeviceDriverD3D12::_draw_crumb_end(const CommandBufferInfo *p_cmd_buf_info) {
+	if (!breadcrumb_mapped) {
+		return;
+	}
+	ComPtr<ID3D12GraphicsCommandList2> cmd_list_2;
+	if (!SUCCEEDED(p_cmd_buf_info->cmd_list.As(&cmd_list_2))) {
+		return;
+	}
+	const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write = { breadcrumb_buffer->GetGPUVirtualAddress() + 20, draw_crumb_count };
+	const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+	cmd_list_2->WriteBufferImmediate(1, &write, &mode);
+}
+
 void RenderingDeviceDriverD3D12::_initialize_breadcrumbs() {
 	D3D12_FEATURE_DATA_D3D12_OPTIONS3 options_3 = {};
 	if (!SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &options_3, sizeof(options_3))) ||
@@ -6188,6 +6308,7 @@ void RenderingDeviceDriverD3D12::_initialize_breadcrumbs() {
 	ERR_FAIL_COND_MSG(!SUCCEEDED(res), "D3D12: no buffer for GPU breadcrumbs.");
 	res = breadcrumb_buffer->Map(0, nullptr, (void **)&breadcrumb_mapped);
 	ERR_FAIL_COND_MSG(!SUCCEEDED(res), "D3D12: the GPU breadcrumb buffer can't be mapped.");
+	gpu_watch.set_extra_marks(breadcrumb_mapped, 6);
 	print_line("D3D12: GPU breadcrumbs on");
 }
 
@@ -6195,10 +6316,11 @@ void RenderingDeviceDriverD3D12::_initialize_breadcrumbs() {
 // finished before, up to the last one it started.
 void RenderingDeviceDriverD3D12::_log_breadcrumbs() {
 	static const char *passes[] = { "none", "reflection probes", "sky", "lightmapper", "directional shadow",
-		"cube shadow", "opaque", "alpha", "transparent", "post-processing", "blit", "UI", "debug" };
+		"cube shadow", "opaque", "alpha", "transparent", "post-processing", "blit", "UI", "debug", "compute" };
 	const uint32_t started = breadcrumb_mapped[0];
 	const uint32_t finished_before = breadcrumb_mapped[1];
-	ERR_PRINT(vformat("GPU breadcrumbs: draw list %d started, everything before %d finished (%d recorded).", started, finished_before, breadcrumb_count));
+	const uint32_t finished = breadcrumb_mapped[4];
+	ERR_PRINT(vformat("GPU breadcrumbs: draw list %d started, everything before %d finished, %d itself finished (%d recorded).", started, finished_before, finished, breadcrumb_count));
 	const uint32_t from = MAX(finished_before > 2 ? finished_before - 2 : 1, breadcrumb_count > 1000 ? breadcrumb_count - 1000 : 1);
 	const uint32_t to = MIN(started + 3, breadcrumb_count);
 	for (uint32_t number = from; number <= to && number - from < 40; number++) {
@@ -6206,17 +6328,18 @@ void RenderingDeviceDriverD3D12::_log_breadcrumbs() {
 		const uint32_t pass = data >> 16;
 		const String pass_name = pass < sizeof(passes) / sizeof(passes[0]) ? String(passes[pass]) : itos(pass);
 		ERR_PRINT(vformat("GPU breadcrumbs:   %d %s pass %s, detail %d", number,
-				number < finished_before ? "done   " : (number <= started ? "RUNNING" : "waiting"), pass_name, data & 0xffff));
+				(number < finished_before || number <= finished) ? "done   " : (number <= started ? "RUNNING" : "waiting"), pass_name, data & 0xffff));
 	}
 	const uint32_t draw_started = breadcrumb_mapped[2];
 	const uint32_t draw_finished_before = breadcrumb_mapped[3];
-	ERR_PRINT(vformat("GPU breadcrumbs: draw %d started, everything before %d finished (%d recorded).", draw_started, draw_finished_before, draw_crumb_count));
+	const uint32_t draw_finished = breadcrumb_mapped[5];
+	ERR_PRINT(vformat("GPU breadcrumbs: draw %d started, everything before %d finished, %d itself finished (%d recorded).", draw_started, draw_finished_before, draw_finished, draw_crumb_count));
 	const uint32_t draw_from = MAX(draw_finished_before > 3 ? draw_finished_before - 3 : 1, draw_crumb_count > 4000 ? draw_crumb_count - 4000 : 1);
 	const uint32_t draw_to = MIN(draw_started + 3, draw_crumb_count);
 	for (uint32_t number = draw_from; number <= draw_to && number - draw_from < 40; number++) {
 		const DrawCrumb &crumb = draw_crumb_log[number % 4096];
 		ERR_PRINT(vformat("GPU breadcrumbs:   draw %d %s %s: %d vertices/indices x %d instances (draw list %d)", number,
-				number < draw_finished_before ? "done   " : (number <= draw_started ? "RUNNING" : "waiting"), crumb.shader, crumb.count, crumb.instances, crumb.draw_list));
+				(number < draw_finished_before || number <= draw_finished) ? "done   " : (number <= draw_started ? "RUNNING" : "waiting"), crumb.shader, crumb.count, crumb.instances, crumb.draw_list));
 	}
 }
 #endif
@@ -6504,6 +6627,9 @@ RenderingDeviceDriverD3D12::RenderingDeviceDriverD3D12(RenderingContextDriverD3D
 
 RenderingDeviceDriverD3D12::~RenderingDeviceDriverD3D12() {
 	pipeline_store.close(); // It uses the device and the pipelines.
+#ifdef UWP_ENABLED
+	gpu_watch.close();
+#endif
 
 	for (const KeyValue<uint64_t, SharedPipeline *> &E : shared_pipelines) {
 		memdelete(E.value);
@@ -6986,6 +7112,7 @@ Error RenderingDeviceDriverD3D12::initialize(uint32_t p_device_index, uint32_t p
 	ERR_FAIL_COND_V(err != OK, ERR_CANT_CREATE);
 
 #ifdef UWP_ENABLED
+	_open_gpu_watch();
 	if (OS::get_singleton()->has_environment("GODOT_D3D12_BREADCRUMBS")) {
 		_initialize_breadcrumbs();
 	}
@@ -6995,6 +7122,22 @@ Error RenderingDeviceDriverD3D12::initialize(uint32_t p_device_index, uint32_t p
 
 	return OK;
 }
+
+#ifdef UWP_ENABLED
+void RenderingDeviceDriverD3D12::_open_gpu_watch() {
+	GpuWatchD3D12::Settings settings;
+	settings.device = device.Get();
+	settings.log = [](const char *p_line) { ERR_PRINT(String::utf8(p_line)); };
+	settings.details = [](void *p_driver) {
+		RenderingDeviceDriverD3D12 *driver = (RenderingDeviceDriverD3D12 *)p_driver;
+		if (driver->breadcrumb_mapped) {
+			driver->_log_breadcrumbs();
+		}
+	};
+	settings.details_userdata = this;
+	gpu_watch.open(settings);
+}
+#endif
 
 // Finished pipelines are kept between runs if the platform says where (see PipelineStoreD3D12).
 void RenderingDeviceDriverD3D12::_open_pipeline_store() {

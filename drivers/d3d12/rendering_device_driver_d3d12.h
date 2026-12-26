@@ -37,6 +37,7 @@
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
 #include "core/templates/self_list.h"
+#include "drivers/d3d12/gpu_watch_d3d12.h"
 #include "drivers/d3d12/pipeline_store_d3d12.h"
 #include "drivers/d3d12/rendering_shader_container_d3d12.h"
 #include "servers/rendering/rendering_device_driver.h"
@@ -164,6 +165,10 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> _pipeline_create_cached(uint64_t p_key, uint64_t p_check, uint64_t p_root_signature_hash, ID3D12Device2 *p_device, const D3D12_PIPELINE_STATE_STREAM_DESC &p_desc, D3D12_CACHED_PIPELINE_STATE *p_cached, HRESULT &r_result);
 	PipelineStoreD3D12 pipeline_store;
 	void _open_pipeline_store();
+#ifdef UWP_ENABLED
+	GpuWatchD3D12 gpu_watch;
+	void _open_gpu_watch();
+#endif
 	D3D12_HEAP_TYPE dynamic_persistent_upload_heap = D3D12_HEAP_TYPE_UPLOAD;
 
 	struct DescriptorHeap {
@@ -456,7 +461,8 @@ private:
 #ifdef UWP_ENABLED
 	// GPU breadcrumbs (LocalState\gpu_breadcrumbs.txt saying on): the GPU writes the number of each draw
 	// list it starts (marker in) and of each one all work before which has finished (marker out) to a
-	// buffer the CPU reads any time; a frame that never finishes then says where the GPU is.
+	// buffer the CPU reads any time; a frame that never finishes then says where the GPU is. The same for
+	// each draw, and after each list and draw a marker out says that it's done itself.
 	Microsoft::WRL::ComPtr<ID3D12Resource> breadcrumb_buffer;
 	uint32_t *breadcrumb_mapped = nullptr;
 	uint32_t breadcrumb_count = 0;
@@ -472,6 +478,7 @@ private:
 	void _initialize_breadcrumbs();
 	void _log_breadcrumbs();
 	void _draw_crumb(const CommandBufferInfo *p_cmd_buf_info, uint32_t p_count, uint32_t p_instances);
+	void _draw_crumb_end(const CommandBufferInfo *p_cmd_buf_info);
 #endif
 
 	struct CommandQueueInfo {
@@ -550,6 +557,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> cmd_list;
 #ifdef UWP_ENABLED
 		const char *bound_shader_name = nullptr; // For the GPU breadcrumbs of each draw.
+		uint32_t watch_slot = 0; // For the GPU watch's marks.
 #endif
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList1> cmd_list_1;
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5> cmd_list_5;
@@ -967,6 +975,7 @@ public:
 	/**** DEBUG *****/
 	/****************/
 	virtual void command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) override final;
+	virtual void command_end_breadcrumb(CommandBufferID p_cmd_buffer) override final;
 
 	/********************/
 	/**** SUBMISSION ****/
