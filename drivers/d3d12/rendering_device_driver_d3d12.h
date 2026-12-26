@@ -212,8 +212,13 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 		void free(const Allocation &p_allocation);
 	};
 
+	// Uniform sets are created by any thread (a mesh with bones makes one where it's loaded), and freed by the render thread.
 	DescriptorHeap resource_descriptor_heap;
+	BinaryMutex resource_descriptor_heap_mutex;
+
 	DescriptorHeap sampler_descriptor_heap;
+	BinaryMutex sampler_descriptor_heap_mutex; // Also for sampler_descriptor_heap_allocations. Taken before the other one.
+
 	CPUDescriptorHeapPool resource_descriptor_heap_pool;
 	CPUDescriptorHeapPool rtv_descriptor_heap_pool;
 	CPUDescriptorHeapPool dsv_descriptor_heap_pool;
