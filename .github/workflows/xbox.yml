@@ -150,6 +150,6 @@ jobs:
       - name: Try it here
         if: ${{ inputs.try_it }}
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 20
         shell: pwsh
         run: ./xbox/try.ps1 -Package package
