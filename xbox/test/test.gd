@@ -1,6 +1,8 @@
 extends Node3D
 # The Xbox test: can the console run the engine, its full graphics, 480 Hz physics, and a controller?
 
+const Checks := preload("res://checks.gd")
+
 var label: Label
 var camera: Camera3D
 var env: Environment
@@ -22,6 +24,15 @@ var bad: PackedStringArray = []
 var lamps: Array[OmniLight3D] = []
 
 func _ready() -> void:
+	var check: String = Checks.asked()
+	if check != "":
+		set_process(false)
+		set_physics_process(false)
+		set_process_input(false)
+		var checks := Checks.new()
+		checks.what = check
+		add_child(checks)
+		return
 	script_speed = _script_speed()
 	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR

@@ -1,5 +1,5 @@
 # Starts the packed app on this (throwaway) build machine, several times, and prints its log. No GPU here: the software adapter draws.
-param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", ""), [int]$Seconds = 75)
+param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets"), [int]$Seconds = 75)
 $ErrorActionPreference = "Stop"
 Import-Certificate -FilePath "$Package\XboxEngineTest.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $libs = Get-ChildItem $Package -Filter "*VCLibs*" | Select-Object -First 1
@@ -24,7 +24,7 @@ foreach ($word in $Words) {
   }
   "Running: $([bool]$app), processor seconds: $($app.CPU)"
   # The software adapter takes its time, so of the slow pictures only those not waiting for it are of interest.
-  Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
+  Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK|Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
   if (-not $app) {
     "--- It ended by itself. The end of its log:"
     Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue -Tail 12

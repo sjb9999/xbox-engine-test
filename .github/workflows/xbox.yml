@@ -17,6 +17,9 @@ on:
         description: "Also start the package on the build machine and print its log"
         type: boolean
         default: false
+      try_words:
+        description: "What to start it with, separated by commas (empty: everything)"
+        default: ""
 
 permissions:
   contents: read
@@ -156,4 +159,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 20
         shell: pwsh
-        run: ./xbox/try.ps1 -Package package
+        env:
+          TRY_WORDS: ${{ inputs.try_words }}
+        run: |
+          if ($env:TRY_WORDS) { ./xbox/try.ps1 -Package package -Words $env:TRY_WORDS.Split(",") } else { ./xbox/try.ps1 -Package package }
