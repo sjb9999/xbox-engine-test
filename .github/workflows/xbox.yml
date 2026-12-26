@@ -9,6 +9,10 @@ on:
       version:
         description: "Package version (must go up each time)"
         default: "0.1.1.0"
+      only_test:
+        description: "Only the pipeline store's tests"
+        type: boolean
+        default: false
       try_it:
         description: "Also start the package on the build machine and print its log"
         type: boolean
@@ -52,11 +56,17 @@ jobs:
           New-Item -ItemType Directory -Force store-test-out | Out-Null
           cl /nologo /std:c++17 /EHsc /W3 /O2 /DNOMINMAX /DPIPELINE_STORE_TEST /Fostore-test-out\ /Festore-test-out\store_test.exe xbox\store_test\store_test.cpp drivers\d3d12\pipeline_store_d3d12.cpp d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cl /nologo /std:c++17 /EHsc /W3 /O2 /DNOMINMAX /Ithirdparty\directx_headers\include /Fostore-test-out\ /Festore-test-out\blob_probe.exe xbox\store_test\blob_probe.cpp d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force blobs | Out-Null
+          store-test-out\blob_probe.exe write blobs
+          store-test-out\blob_probe.exe read blobs
           store-test-out\store_test.exe
           exit $LASTEXITCODE
 
       # The packaging is tried first with a stand-in, so a mistake there shows in minutes, not hours.
       - name: Package rehearsal
+        if: ${{ !inputs.only_test }}
         shell: pwsh
         run: |
           python -c "open('stand-in.exe','wb').write(b'MZ')"
@@ -64,7 +74,7 @@ jobs:
           Remove-Item -Recurse -Force rehearsal
 
       - name: Restore compile cache
-        if: ${{ inputs.engine_run == '' }}
+        if: ${{ inputs.engine_run == '' && !inputs.only_test }}
         uses: actions/cache/restore@v4
         with:
           path: .scons_cache
@@ -72,7 +82,7 @@ jobs:
           restore-keys: xbox-
 
       - name: D3D12 dependencies
-        if: ${{ inputs.engine_run == '' }}
+        if: ${{ inputs.engine_run == '' && !inputs.only_test }}
         shell: pwsh
         run: |
           python misc/scripts/install_d3d12_sdk_windows.py
@@ -81,26 +91,26 @@ jobs:
           python xbox/patch_static_crt_lib.py @($libs.FullName)
 
       - name: Xbox parts first (a mistake shows early)
-        if: ${{ inputs.engine_run == '' }}
+        if: ${{ inputs.engine_run == '' && !inputs.only_test }}
         timeout-minutes: 40
         shell: pwsh
         run: ./xbox/engine.ps1 -Quick
 
       - name: Whole engine
-        if: ${{ inputs.engine_run == '' }}
+        if: ${{ inputs.engine_run == '' && !inputs.only_test }}
         timeout-minutes: 150
         shell: pwsh
         run: ./xbox/engine.ps1
 
       - name: Save compile cache
-        if: ${{ always() && inputs.engine_run == '' }}
+        if: ${{ always() && inputs.engine_run == '' && !inputs.only_test }}
         uses: actions/cache/save@v4
         with:
           path: .scons_cache
           key: xbox-${{ github.run_id }}
 
       - name: Collect the engine
-        if: ${{ inputs.engine_run == '' }}
+        if: ${{ inputs.engine_run == '' && !inputs.only_test }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force engine-out | Out-Null
@@ -110,7 +120,7 @@ jobs:
           Get-ChildItem engine-out | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.engine_run == '' }}
+        if: ${{ inputs.engine_run == '' && !inputs.only_test }}
         with:
           name: engine
           path: engine-out
@@ -125,10 +135,12 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Package
+        if: ${{ !inputs.only_test }}
         shell: pwsh
         run: ./xbox/package.ps1 -Exe engine-out/game.exe -Version ${{ inputs.version }} -Out package
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.only_test }}
         with:
           name: package
           path: package
