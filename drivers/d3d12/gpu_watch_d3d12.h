@@ -37,7 +37,7 @@
 // In the second case the signal can be given by the processor and everything goes on. In all others there's nothing
 // left but to start again, once nothing at all has moved for long enough.
 //
-// No engine headers here nor in the .cpp file: xbox/store_test builds the same two files by themselves.
+// No engine headers here nor in the .cpp file, but for D3D12 itself: xbox/store_test builds the same two files by themselves.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -48,7 +48,13 @@
 #include <string>
 #include <vector>
 
+#ifdef GPU_WATCH_TEST
+#include <windows.h>
+
 #include <d3d12.h>
+#else
+#include <drivers/d3d12/godot_d3dx12.h>
+#endif
 #include <wrl/client.h>
 
 class GpuWatchD3D12 {

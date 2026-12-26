@@ -56,7 +56,7 @@ jobs:
           New-Item -ItemType Directory -Force store-test-out | Out-Null
           cl /nologo /std:c++17 /EHsc /W3 /O2 /DNOMINMAX /DPIPELINE_STORE_TEST /Fostore-test-out\ /Festore-test-out\store_test.exe xbox\store_test\store_test.cpp drivers\d3d12\pipeline_store_d3d12.cpp d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cl /nologo /std:c++17 /EHsc /W3 /O2 /DNOMINMAX /Fostore-test-out\ /Festore-test-out\watch_test.exe xbox\store_test\watch_test.cpp drivers\d3d12\gpu_watch_d3d12.cpp d3d12.lib dxgi.lib dxguid.lib
+          cl /nologo /std:c++17 /EHsc /W3 /O2 /DNOMINMAX /DGPU_WATCH_TEST /Fostore-test-out\ /Festore-test-out\watch_test.exe xbox\store_test\watch_test.cpp drivers\d3d12\gpu_watch_d3d12.cpp d3d12.lib dxgi.lib dxguid.lib
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           store-test-out\watch_test.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
