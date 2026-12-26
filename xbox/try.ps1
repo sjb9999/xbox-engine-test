@@ -1,5 +1,5 @@
 # Starts the packed app on this (throwaway) build machine, several times, and prints its log. No GPU here: the software adapter draws.
-param([string]$Package, [string[]]$Words = @("keep=write1", "keep=read1", "keep", "", "", "nokeep", "", ""), [int]$Seconds = 75)
+param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", ""), [int]$Seconds = 75)
 $ErrorActionPreference = "Stop"
 Import-Certificate -FilePath "$Package\XboxEngineTest.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $libs = Get-ChildItem $Package -Filter "*VCLibs*" | Select-Object -First 1
@@ -8,6 +8,7 @@ $family = powershell -NoProfile -Command "(Get-AppxPackage *XboxEngineTest*).Pac
 if (-not $family) { throw "It isn't installed" }
 $state = "$env:LOCALAPPDATA\Packages\$family\LocalState"
 New-Item -ItemType Directory -Force $state | Out-Null
+Set-Content -Path "$state\gpu_breadcrumbs.txt" -Value "on" -Encoding ascii
 foreach ($word in $Words) {
   "`n===== options.txt: '$word'"
   Set-Content -Path "$state\options.txt" -Value $word -Encoding ascii
@@ -15,9 +16,15 @@ foreach ($word in $Words) {
   Start-Process explorer.exe "shell:AppsFolder\$family!App"
   Start-Sleep -Seconds $Seconds
   $app = Get-Process -Name game -ErrorAction SilentlyContinue
+  if ($word -eq "stall=stop") {
+    "--- The run before the last one ($($started.ToString("HH:mm:ss")); running now since $($app.StartTime)):"
+    Get-Content "$state\uwp_boot.prev.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "GPU|option|frames drawn|  submission" } | Select-Object -Last 90
+    "--- uwp_diag.log:"; Get-Content "$state\uwp_diag.log" -ErrorAction SilentlyContinue -Tail 5
+    "--- This one:"
+  }
   "Running: $([bool]$app), processor seconds: $($app.CPU)"
   # The software adapter takes its time, so of the slow pictures only those not waiting for it are of interest.
-  Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "Pipeline store|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 60
+  Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
   if (-not $app) {
     "--- It ended by itself. The end of its log:"
     Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue -Tail 12
