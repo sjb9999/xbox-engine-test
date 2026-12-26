@@ -24,3 +24,4 @@ common/max_physics_steps_per_frame=16
 
 anti_aliasing/quality/screen_space_aa=1
 lights_and_shadows/directional_shadow/size=4096
+driver/threads/thread_model=2

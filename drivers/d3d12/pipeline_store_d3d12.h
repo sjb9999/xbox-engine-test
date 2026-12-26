@@ -75,6 +75,7 @@ public:
 		void (*log)(const char *p_line) = nullptr;
 		uint32_t settle_msec = 10000; // How long without reading or writing, and with frames being drawn, until all is considered well.
 		uint32_t settle_frames = 120;
+		uint32_t max_refused = 64; // By the driver, while it hasn't taken any.
 		uint64_t max_bytes = 256 * 1024 * 1024;
 	};
 

@@ -21,6 +21,7 @@ static ComPtr<ID3D12InfoQueue> messages;
 static ComPtr<ID3D12RootSignature> root;
 static std::string directory;
 static bool reading = false;
+static int refused = 0;
 
 static void show_messages() {
 	if (!messages) {
@@ -55,7 +56,7 @@ static HRESULT create(Stream &p_stream, ID3D12PipelineState **r_pipeline) {
 }
 
 template <typename Stream>
-static void probe(const char *p_name, Stream &p_stream, D3D12_CACHED_PIPELINE_STATE *p_cached) {
+static void probe(const char *p_name, Stream &p_stream, D3D12_CACHED_PIPELINE_STATE *p_cached, bool p_used_by_driver) {
 	const std::string path = directory + "\\" + p_name + ".blob";
 	*p_cached = {};
 	ComPtr<ID3D12PipelineState> pipeline;
@@ -100,6 +101,9 @@ static void probe(const char *p_name, Stream &p_stream, D3D12_CACHED_PIPELINE_ST
 	ComPtr<ID3D12PipelineState> again;
 	res = create(p_stream, &again);
 	printf("      ANOTHER PROCESS'S: 0x%08lx\n", (unsigned long)res);
+	if (FAILED(res) && p_used_by_driver) {
+		refused++;
+	}
 	show_messages();
 }
 
@@ -147,13 +151,13 @@ int main(int argc, char **argv) {
 		SmallStream stream = {};
 		stream.pRootSignature = root.Get();
 		stream.CS = cs_code;
-		probe("compute-small", stream, &stream.CachedPSO);
+		probe("compute-small", stream, &stream.CachedPSO, true); // As the driver does it.
 	}
 	{
-		CD3DX12_PIPELINE_STATE_STREAM stream = {}; // As the driver does it.
+		CD3DX12_PIPELINE_STATE_STREAM stream = {}; // As the driver did it. Always refused.
 		stream.pRootSignature = root.Get();
 		stream.CS = cs_code;
-		probe("compute-full", stream, &stream.CachedPSO);
+		probe("compute-full", stream, &stream.CachedPSO, false);
 	}
 	{
 		CD3DX12_PIPELINE_STATE_STREAM1 stream = {}; // As the driver does it.
@@ -166,7 +170,7 @@ int main(int argc, char **argv) {
 		(&stream.DepthStencilState)->DepthEnable = FALSE;
 		(&stream.SampleDesc)->Count = 1;
 		stream.SampleMask = UINT_MAX;
-		probe("graphics-full", stream, &stream.CachedPSO);
+		probe("graphics-full", stream, &stream.CachedPSO, true);
 	}
-	return 0;
+	return refused ? 1 : 0;
 }

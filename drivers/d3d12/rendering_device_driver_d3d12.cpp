@@ -5924,7 +5924,13 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 		trace_scope.what = String(shader_info_in->name.get_data());
 	}
 
-	CD3DX12_PIPELINE_STATE_STREAM pipeline_desc = {};
+	// Only what a compute pipeline has. With CD3DX12_PIPELINE_STATE_STREAM, which has everything a graphics one has too,
+	// D3D12 always refuses the cached blob ("does not match the rest of the description").
+	struct {
+		CD3DX12_PIPELINE_STATE_STREAM_ROOT_SIGNATURE pRootSignature;
+		CD3DX12_PIPELINE_STATE_STREAM_CS CS;
+		CD3DX12_PIPELINE_STATE_STREAM_CACHED_PSO CachedPSO;
+	} pipeline_desc;
 
 	// Stages bytecodes + specialization constants.
 
@@ -5955,7 +5961,9 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 		key.value(shader_info_in->root_signature_hash);
 		pso = _pipeline_create_shared(name, key.check, shader_info_in->root_signature.Get(), shader_info_in->root_signature_hash, device_2.Get(), pssd, &pipeline_desc.CachedPSO, res, shared);
 	} else {
-		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
+		desc.pRootSignature = shader_info_in->root_signature.Get();
+		desc.CS = *&pipeline_desc.CS;
 		res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
 	}
 #ifdef UWP_ENABLED

@@ -61,6 +61,7 @@ jobs:
           New-Item -ItemType Directory -Force blobs | Out-Null
           store-test-out\blob_probe.exe write blobs
           store-test-out\blob_probe.exe read blobs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           store-test-out\store_test.exe
           exit $LASTEXITCODE
 

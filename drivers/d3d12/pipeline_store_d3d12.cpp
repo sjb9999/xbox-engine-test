@@ -806,7 +806,7 @@ void PipelineStoreD3D12::loaded(const Key &p_key, long p_result, uint64_t p_usec
 		if (refused <= 5) {
 			_log("Pipeline store: %016llx refused by the driver (0x%08lx). Deleted, to be compiled.", (unsigned long long)p_key.name, (unsigned long)p_result);
 		}
-		if (refused >= 8 && read_count == 0 && reading) {
+		if (refused >= settings.max_refused && read_count == 0 && reading) {
 			reading = false;
 			// So that all of them are written anew.
 			for (auto it = files.begin(); it != files.end();) {

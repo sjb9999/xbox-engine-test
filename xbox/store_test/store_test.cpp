@@ -169,6 +169,7 @@ static PipelineStoreD3D12::Settings settings_of(Gpu &p_gpu, const char *p_word, 
 	settings.log = log_line;
 	settings.settle_msec = 300;
 	settings.settle_frames = 5;
+	settings.max_refused = 8;
 	return settings;
 }
 
