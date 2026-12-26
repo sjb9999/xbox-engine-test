@@ -143,7 +143,24 @@ static void test(const char *p_name) {
 	GpuWatchPlatform::in_front = true;
 }
 
+static LONG WINAPI crashed(EXCEPTION_POINTERS *p_info) {
+	printf("  CRASHED: 0x%08lx at %p, module %p\n", (unsigned long)p_info->ExceptionRecord->ExceptionCode, p_info->ExceptionRecord->ExceptionAddress, (void *)GetModuleHandleW(nullptr));
+	void *stack[24];
+	const int count = CaptureStackBackTrace(0, 24, stack, nullptr);
+	for (int i = 0; i < count; i++) {
+		HMODULE module = nullptr;
+		char name[MAX_PATH] = "?";
+		if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)stack[i], &module)) {
+			GetModuleFileNameA(module, name, MAX_PATH);
+		}
+		printf("    %s+0x%llx\n", name, (unsigned long long)((char *)stack[i] - (char *)module));
+	}
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main() {
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	SetUnhandledExceptionFilter(crashed);
 	ComPtr<IDXGIFactory4> factory;
 	ComPtr<IDXGIAdapter> warp;
 	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) ||
