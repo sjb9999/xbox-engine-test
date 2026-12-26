@@ -52,6 +52,11 @@ Error AudioDriverXAudio2::init() {
 
 	int latency = Engine::get_singleton()->get_audio_output_latency();
 	buffer_size = Math::closest_power_of_2(latency * mix_rate / 1000);
+#ifdef UWP_ENABLED
+	// Twice the buffers of half the size: the same latency is just as far ahead as with two, but the next one may
+	// take longer to mix. Never less than 512, so the default of 15 ms is as far ahead as 30 ms.
+	buffer_size = MAX(buffer_size / 2, 512);
+#endif
 
 	samples_in = memnew_arr(int32_t, size_t(buffer_size) * channels);
 	for (int i = 0; i < AUDIO_BUFFERS; i++) {
