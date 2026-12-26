@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/draw_trace.h"
 #include "core/os/os.h"
 #include "core/version.h"
 #include "drivers/d3d12/d3d12_hooks.h"
@@ -938,6 +939,7 @@ RDD::BufferID RenderingDeviceDriverD3D12::buffer_create(uint64_t p_size, BitFiel
 	ComPtr<ID3D12Resource> buffer;
 	ComPtr<D3D12MA::Allocation> allocation;
 	HRESULT res;
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_MEMORY);
 	if (barrier_capabilities.enhanced_barriers_supported) {
 		res = allocator->CreateResource3(
 				&allocation_desc,
@@ -1397,6 +1399,7 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create(const TextureFormat &p
 	D3D12_CLEAR_VALUE clear_value = CD3DX12_CLEAR_VALUE(RD_TO_D3D12_FORMAT[p_format.format].general_format, black);
 	D3D12_CLEAR_VALUE *clear_value_ptr = (resource_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ? &clear_value : nullptr;
 	{
+		DrawTrace::Scope trace_scope(DrawTrace::KIND_MEMORY);
 		HRESULT res = E_FAIL;
 		if (barrier_capabilities.enhanced_barriers_supported || (cross_family_sharing && relaxed_casting_available)) {
 			// Create with undefined layout if enhanced barriers are supported. Leave as common otherwise for interop with legacy barriers.
@@ -2416,6 +2419,8 @@ RDD::FenceID RenderingDeviceDriverD3D12::fence_create() {
 }
 
 Error RenderingDeviceDriverD3D12::fence_wait(FenceID p_fence) {
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_GPU);
+
 	FenceInfo *fence = (FenceInfo *)(p_fence.id);
 	fence->d3d_fence->SetEventOnCompletion(fence->fence_value, fence->event_handle);
 #ifdef UWP_ENABLED
@@ -2543,6 +2548,7 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		}
 	}
 
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_PRESENT);
 	HRESULT res;
 	bool any_present_failed = false;
 	for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
@@ -3325,6 +3331,8 @@ static uint64_t _root_signature_hash(const Vector<uint8_t> &p_bytes) {
 }
 
 RDD::ShaderID RenderingDeviceDriverD3D12::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_SHADER);
+
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info_in;
 	const RenderingShaderContainerD3D12 *shader_container_d3d12 = Object::cast_to<RenderingShaderContainerD3D12>(p_shader_container.ptr());
@@ -5551,6 +5559,11 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		VectorView<PipelineSpecializationConstant> p_specialization_constants) {
 	const ShaderInfo *shader_info_in = (const ShaderInfo *)p_shader.id;
 
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_PIPELINE);
+	if (trace_scope.is_active()) {
+		trace_scope.what = String(shader_info_in->name.get_data());
+	}
+
 	CD3DX12_PIPELINE_STATE_STREAM1 pipeline_desc = {};
 
 	const RenderPassInfo *pass_info = (const RenderPassInfo *)p_render_pass.id;
@@ -5905,6 +5918,11 @@ void RenderingDeviceDriverD3D12::command_compute_dispatch_indirect(CommandBuffer
 
 RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
 	const ShaderInfo *shader_info_in = (const ShaderInfo *)p_shader.id;
+
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_PIPELINE);
+	if (trace_scope.is_active()) {
+		trace_scope.what = String(shader_info_in->name.get_data());
+	}
 
 	CD3DX12_PIPELINE_STATE_STREAM pipeline_desc = {};
 

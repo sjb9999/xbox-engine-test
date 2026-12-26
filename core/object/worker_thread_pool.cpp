@@ -33,6 +33,7 @@
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
+#include "core/os/draw_trace.h"
 #include "core/os/os.h"
 #include "core/os/safe_binary_mutex.h"
 #include "core/os/thread_safe.h"
@@ -462,6 +463,10 @@ Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
 	}
 
 	if (caller_pool_thread) {
+		DrawTrace::Scope trace_scope(DrawTrace::KIND_TASK);
+		if (trace_scope.is_active()) {
+			trace_scope.what = task->description;
+		}
 		task_mutex.unlock();
 		_wait_collaboratively(caller_pool_thread, task);
 		task_mutex.lock();
@@ -707,6 +712,7 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 	GroupID id = last_task++;
 	group->max = p_elements;
 	group->self = id;
+	group->description = p_description;
 
 	Task **tasks_posted = nullptr;
 	if (p_elements == 0) {
@@ -826,6 +832,11 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 
 	{
 		Group *group = *groupp;
+
+		DrawTrace::Scope trace_scope(DrawTrace::KIND_TASK);
+		if (trace_scope.is_active()) {
+			trace_scope.what = group->description;
+		}
 
 		if (get_thread_index() != -1) {
 			take_part_in_group_task(p_group);

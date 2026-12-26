@@ -31,6 +31,7 @@
 #include "rendering_server_default.h"
 
 #include "core/object/callable_mp.h"
+#include "core/os/draw_trace.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "servers/display/display_server.h"
@@ -74,6 +75,8 @@ void RenderingServerDefault::request_frame_drawn_callback(const Callable &p_call
 }
 
 void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
+	DrawTrace::draw_begin();
+
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
 	RSG::rasterizer->begin_frame(frame_step);
 
@@ -210,6 +213,8 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	GodotProfileZoneGrouped(_profile_zone, "memory_info");
 	RSG::utilities->update_memory_info();
+
+	DrawTrace::draw_end();
 }
 
 void RenderingServerDefault::_run_post_draw_steps() {
@@ -415,9 +420,15 @@ void RenderingServerDefault::_thread_exit() {
 void RenderingServerDefault::_thread_loop() {
 	DisplayServer::get_singleton()->gl_window_make_current(DisplayServerEnums::MAIN_WINDOW_ID); // Move GL to this thread.
 
+#ifdef UWP_ENABLED
+	DrawTrace::start(100000);
+#endif
+
 	while (!exit) {
 		WorkerThreadPool::get_singleton()->yield();
+		DrawTrace::work_begin();
 		command_queue.flush_all();
+		DrawTrace::work_end();
 	}
 
 	DisplayServer::get_singleton()->release_rendering_thread();

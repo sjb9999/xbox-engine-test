@@ -68,6 +68,7 @@ private:
 		Semaphore done_semaphore;
 		SafeFlag completed;
 		SafeNumeric<uint32_t> finished;
+		String description;
 		uint32_t tasks_used = 0;
 		// Same as in the group's tasks, so the thread that waits for the group can take part in it. All null for a Callable.
 		void (*native_group_func)(void *, uint32_t) = nullptr;

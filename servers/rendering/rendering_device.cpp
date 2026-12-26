@@ -36,6 +36,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
+#include "core/os/draw_trace.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
@@ -7137,6 +7138,8 @@ static uint32_t _get_alignment_offset(uint32_t p_offset, uint32_t p_required_ali
 }
 
 RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint32_t p_transfer_size, uint32_t p_required_align, uint32_t &r_staging_offset) {
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_UPLOAD);
+
 	// Find the first worker that is not currently executing anything and has enough size for the transfer.
 	// If no workers are available, we make a new one. If we're not allowed to make new ones, we wait until one of them is available.
 	TransferWorker *transfer_worker = nullptr;
@@ -7372,6 +7375,8 @@ void RenderingDevice::_check_transfer_worker_index_array(IndexArray *p_index_arr
 }
 
 void RenderingDevice::_submit_transfer_workers(RDD::CommandBufferID p_draw_command_buffer) {
+	DrawTrace::Scope trace_scope(DrawTrace::KIND_UPLOAD);
+
 	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
 	for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
 		TransferWorker *worker = transfer_worker_pool[i];
