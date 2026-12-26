@@ -42,6 +42,7 @@
 #include "servers/rendering/rendering_device.h"
 
 #ifdef D3D12_ENABLED
+#include "drivers/d3d12/gpu_watch_platform.h"
 #include "drivers/d3d12/pipeline_store_d3d12.h"
 #include "drivers/d3d12/rendering_context_driver_d3d12.h"
 #endif
@@ -245,6 +246,7 @@ void DisplayServerUWP::_handle_event(const uwp::Event &p_event) {
 			focused = p_event.a != 0;
 			print_verbose(vformat("UWP: window focus %s", focused ? "in" : "out"));
 #ifdef D3D12_ENABLED
+			GpuWatchPlatform::in_front = focused;
 			if (!focused) {
 				PipelineStoreD3D12::focus_lost();
 			}

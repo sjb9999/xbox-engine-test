@@ -116,6 +116,9 @@ bool launch_uri(const wchar_t *p_uri);
 
 // Restarts the game (CoreApplication.RequestRestartAsync), e.g. after a new game pack was pushed.
 void request_restart();
+// The same from any thread but the window's. Waits up to p_wait_msec: if it works the app is ended meanwhile, if not
+// this returns why.
+const char *restart(uint32_t p_wait_msec);
 
 // Shows the window, which takes down the system splash screen. Called once the engine's own boot
 // splash (the same picture) is on screen, so the start-up shows no black frames in between.

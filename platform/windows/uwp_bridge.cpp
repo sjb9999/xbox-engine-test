@@ -54,6 +54,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -485,6 +486,33 @@ void request_restart() {
 		Windows::ApplicationModel::Core::CoreApplication::RequestRestartAsync(L"");
 	} catch (hresult_error const &e) {
 		_diag("request_restart failed: " + winrt::to_string(e.message()));
+	}
+}
+
+const char *restart(uint32_t p_wait_msec) {
+	try {
+		_diag("restart");
+		winrt::init_apartment();
+		auto asked = CoreApplication::RequestRestartAsync(L"");
+		if (asked.wait_for(std::chrono::milliseconds(p_wait_msec)) != AsyncStatus::Completed) {
+			return "no answer";
+		}
+		switch (asked.GetResults()) {
+			case AppRestartFailureReason::RestartPending:
+				Sleep(p_wait_msec);
+				return "it's pending, but the app wasn't ended";
+			case AppRestartFailureReason::NotInForeground:
+				return "the app isn't in front";
+			case AppRestartFailureReason::InvalidUser:
+				return "invalid user";
+			default:
+				return "other reasons";
+		}
+	} catch (hresult_error const &e) {
+		_diag("restart failed: " + winrt::to_string(e.message()));
+		return "an error";
+	} catch (...) {
+		return "an unknown error";
 	}
 }
 

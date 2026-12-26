@@ -37,6 +37,7 @@
 #include "core/os/os.h"
 #include "core/version.h"
 #include "drivers/d3d12/d3d12_hooks.h"
+#include "drivers/d3d12/gpu_watch_platform.h"
 #include "drivers/d3d12/rendering_context_driver_d3d12.h"
 
 #include <drivers/d3d12/godot_d3d12ma.h>
@@ -2530,6 +2531,10 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 	watch_slots.clear();
 	watch_signals.clear();
 	gpu_watch.lock();
+	const bool stall = stall_countdown > 0 && p_swap_chains.size() > 0 && --stall_countdown == 0;
+	if (stall && !stall_signal) {
+		command_queue->d3d_queue->Wait(stall_fence.Get(), 1);
+	}
 #endif
 	for (uint32_t i = 0; i < p_wait_semaphores.size(); i++) {
 		const SemaphoreInfo *semaphore = (const SemaphoreInfo *)(p_wait_semaphores[i].id);
@@ -2564,7 +2569,12 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		if (p_cmd_fence) {
 			FenceInfo *fence = (FenceInfo *)(p_cmd_fence.id);
 			fence->fence_value++;
-			command_queue->d3d_queue->Signal(fence->d3d_fence.Get(), fence->fence_value);
+#ifdef UWP_ENABLED
+			if (!stall || !stall_signal)
+#endif
+			{
+				command_queue->d3d_queue->Signal(fence->d3d_fence.Get(), fence->fence_value);
+			}
 #ifdef UWP_ENABLED
 			watch_signals.push_back({ fence->d3d_fence.Get(), fence->fence_value });
 #endif
@@ -7135,7 +7145,15 @@ void RenderingDeviceDriverD3D12::_open_gpu_watch() {
 		}
 	};
 	settings.details_userdata = this;
+	settings.rescue = OS::get_singleton()->has_environment("GODOT_D3D12_RESCUE");
+	settings.give_up = GpuWatchPlatform::give_up;
 	gpu_watch.open(settings);
+
+	const String stall = OS::get_singleton()->get_environment("GODOT_D3D12_STALL");
+	if (!stall.is_empty() && SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(stall_fence.GetAddressOf())))) {
+		stall_countdown = 100;
+		stall_signal = stall == "signal";
+	}
 }
 #endif
 

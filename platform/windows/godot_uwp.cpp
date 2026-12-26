@@ -35,11 +35,15 @@
 #include "core/io/logger.h"
 #include "core/os/thread.h"
 #include "core/profiling/profiling.h"
+#ifdef D3D12_ENABLED
+#include "drivers/d3d12/gpu_watch_platform.h"
+#endif
 #include "main/main.h"
 
 #include <appmodel.h>
 #include <dxgi1_4.h>
 
+#include <atomic>
 #include <clocale>
 #include <mutex>
 #include <string>
@@ -272,6 +276,9 @@ static void hang_report(HANDLE p_thread, ULONGLONG p_stuck_ms) {
 }
 
 static void write_local_flag(const wchar_t *p_name, const char *p_text);
+#ifdef D3D12_ENABLED
+static std::atomic<bool> gpu_stopped_before = { false }; // The GPU, in the last run.
+#endif
 
 static void start_hang_watchdog() {
 	HANDLE main_thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
@@ -307,6 +314,13 @@ static void start_hang_watchdog() {
 				last_change = now;
 			}
 			last_tick = now;
+#ifdef D3D12_ENABLED
+			// Two minutes without: that it stopped before doesn't count anymore.
+			if (gpu_stopped_before && now - boot_started_ms > 120000 && now - last_change < 1000) {
+				gpu_stopped_before = false;
+				DeleteFileW((std::wstring(uwp::get_local_dir()) + L"gpu_stopped_before.txt").c_str());
+			}
+#endif
 			if (now >= next_memory_log) {
 				log_video_memory("running");
 				next_memory_log = now + 60000;
@@ -438,6 +452,70 @@ static void set_up_pipeline_store(const std::vector<std::string> &p_options) {
 	SetEnvironmentVariableW(L"GODOT_D3D12_PIPELINE_STORE_WORD", word.empty() ? nullptr : std::wstring(word.begin(), word.end()).c_str());
 }
 
+#ifdef D3D12_ENABLED
+// When the GPU has stopped for good the picture stands still forever, and the system doesn't notice. So the app is
+// started again, or ended: then there's at least the system's own screen. Only once in a row, not to go round in circles.
+static void gpu_stopped(const char *p_report) {
+	const bool again = gpu_stopped_before;
+	HANDLE file = CreateFileW((std::wstring(uwp::get_local_dir()) + L"gpu_stopped.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file != INVALID_HANDLE_VALUE) {
+		char line[64];
+		snprintf(line, sizeof(line), "%.1f s after the start\r\n", (GetTickCount64() - boot_started_ms) / 1000.0);
+		DWORD written = 0;
+		WriteFile(file, line, (DWORD)strlen(line), &written, nullptr);
+		WriteFile(file, p_report, (DWORD)strlen(p_report), &written, nullptr);
+		FlushFileBuffers(file);
+		CloseHandle(file);
+	}
+	std::thread([again]() {
+		if (again) {
+			boot_log("GPU stopped: it did in the last run too, so the app ends.");
+		} else {
+			boot_log("GPU stopped: the app is started again.");
+			const std::string line = std::string("GPU stopped: not started again (") + uwp::restart(10000) + "), so the app ends.";
+			boot_log(line.c_str());
+		}
+		TerminateProcess(GetCurrentProcess(), 1);
+	}).detach();
+}
+
+static void set_up_gpu_watch(const std::vector<std::string> &p_options) {
+	const std::wstring path = std::wstring(uwp::get_local_dir()) + L"gpu_stopped.txt";
+	const std::wstring path_before = std::wstring(uwp::get_local_dir()) + L"gpu_stopped_before.txt";
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file != INVALID_HANDLE_VALUE) {
+		char buffer[3000] = {};
+		DWORD read = 0;
+		ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr);
+		CloseHandle(file);
+		boot_log((std::string("GPU stopped in the last run, ") + buffer).c_str());
+		MoveFileExW(path.c_str(), path_before.c_str(), MOVEFILE_REPLACE_EXISTING);
+	}
+	gpu_stopped_before = GetFileAttributesW(path_before.c_str()) != INVALID_FILE_ATTRIBUTES;
+
+	bool rescue = true;
+	for (const std::string &one : p_options) {
+		if (one == "norescue") {
+			rescue = false;
+		} else if (one == "stall=signal" || one == "stall=stop") {
+			// To see that it works: the driver leaves out a signal, or has the GPU wait forever.
+			if (gpu_stopped_before) {
+				boot_log("option: no stall right after one");
+			} else {
+				SetEnvironmentVariableW(L"GODOT_D3D12_STALL", one == "stall=stop" ? L"stop" : L"signal");
+				boot_log("option: the GPU is made to stall");
+			}
+		}
+	}
+	if (rescue) {
+		SetEnvironmentVariableW(L"GODOT_D3D12_RESCUE", L"1");
+		GpuWatchPlatform::give_up = gpu_stopped;
+	} else {
+		boot_log("option: nothing is done if the GPU stops");
+	}
+}
+#endif
+
 // Runs the engine on the UI thread once the CoreWindow exists.
 static int godot_uwp_main() {
 	boot_log("godot_uwp_main: entered");
@@ -486,6 +564,9 @@ static int godot_uwp_main() {
 	}
 	const std::vector<std::string> options = read_options();
 	set_up_pipeline_store(options);
+#ifdef D3D12_ENABLED
+	set_up_gpu_watch(options);
+#endif
 	for (const std::string &one : options) {
 		if (one == "split") {
 			// The renderer reads it: each picture in two command buffers again, as it was.

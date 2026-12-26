@@ -168,6 +168,9 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 #ifdef UWP_ENABLED
 	GpuWatchD3D12 gpu_watch;
 	void _open_gpu_watch();
+	Microsoft::WRL::ComPtr<ID3D12Fence> stall_fence; // Only to try the watch: the GPU waits for it forever.
+	int stall_countdown = 0;
+	bool stall_signal = false;
 #endif
 	D3D12_HEAP_TYPE dynamic_persistent_upload_heap = D3D12_HEAP_TYPE_UPLOAD;
 
