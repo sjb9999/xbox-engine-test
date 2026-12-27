@@ -27,6 +27,7 @@ foreach ($word in $Words) {
   "Running: $([bool]$app), processor seconds: $($app.CPU)"
   # The software adapter takes its time, so of the slow pictures only those not waiting for it are of interest.
   Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK|renderer|Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
+  if ($word -like "check=*") { "--- Its last CHECK lines:"; Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK" } | Select-Object -Last 20 }
   if (-not $app) {
     "--- It ended by itself. The end of its log:"
     Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue -Tail 12
