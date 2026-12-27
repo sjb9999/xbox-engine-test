@@ -1,5 +1,6 @@
 extends Node
-# Two checks of the engine's bookkeeping while threads load things: "check=layers" and "check=sets" in options.txt.
+# Two checks of the engine's bookkeeping while threads load things: "check=layers" and "check=sets" in options.txt,
+# and one of the elements that go through the light clusters: "check=lamps".
 # Each looks at the picture that comes out, and prints CHECK lines for the log.
 
 const CELLS := 16
@@ -23,6 +24,8 @@ func _ready() -> void:
 	print("CHECK %s: begins" % what)
 	if what == "layers":
 		await _layers()
+	elif what == "lamps":
+		await _lamps()
 	else:
 		await _sets()
 
@@ -79,6 +82,83 @@ func _uploads(k: int) -> void:
 	image.fill(Color.BLACK)
 	for n in 40:
 		held[k].append(ImageTexture.create_from_image(image))
+
+# Lamps, a decal and a reflection probe on a grey floor: does each change the picture when it's asked for, and none when it isn't?
+const SHOWN := "rendering/limits/cluster_builder/shown_elements"
+
+func _lamps() -> void:
+	print("CHECK lamps: at the start the setting is %s" % [ProjectSettings.get_setting(SHOWN)])
+	var view := SubViewport.new()
+	view.size = Vector2i(256, 256)
+	view.own_world_3d = true
+	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(view)
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color(0.1, 0.1, 0.1)
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color(0.3, 0.3, 0.3)
+	var camera := Camera3D.new()
+	camera.environment = environment
+	view.add_child(camera)
+	camera.look_at_from_position(Vector3(0, 3, 3), Vector3.ZERO)
+	var ground := MeshInstance3D.new()
+	ground.mesh = PlaneMesh.new()
+	(ground.mesh as PlaneMesh).size = Vector2(8, 8)
+	var grey := StandardMaterial3D.new()
+	grey.albedo_color = Color(0.6, 0.6, 0.6)
+	grey.metallic = 0.3
+	grey.roughness = 0.3
+	ground.material_override = grey
+	view.add_child(ground)
+	var omni := OmniLight3D.new()
+	omni.position = Vector3(0, 2, 0)
+	var spot := SpotLight3D.new()
+	spot.position = Vector3(0, 3, 0)
+	spot.rotation.x = -PI / 2
+	spot.spot_angle = 30.0
+	spot.light_energy = 3.0
+	var red := Image.create_empty(4, 4, false, Image.FORMAT_RGBA8)
+	red.fill(Color.RED)
+	var decal := Decal.new()
+	decal.size = Vector3(3, 2, 3)
+	decal.texture_albedo = ImageTexture.create_from_image(red)
+	var probe := ReflectionProbe.new()
+	probe.size = Vector3(8, 4, 8)
+	probe.interior = true
+	probe.ambient_mode = ReflectionProbe.AMBIENT_COLOR
+	probe.ambient_color = Color(1, 0.6, 0.1)
+	probe.ambient_color_energy = 2.0
+	var things := [["omni", omni, 1], ["spot", spot, 2], ["decal", decal, 8], ["probe", probe, 16]]
+	for thing in things:
+		thing[1].visible = false
+		view.add_child(thing[1])
+	var plain := await _seen(view, 20)
+	var wrong := 0
+	for thing in things:
+		thing[1].visible = true
+		for shown: int in [0, thing[2], 31 - thing[2], 31]:
+			ProjectSettings.set_setting(SHOWN, shown)
+			var apart := _apart(await _seen(view, 12), plain)
+			var wanted: bool = shown & thing[2] != 0
+			if (apart > 1.5) != wanted or (not wanted and apart > 0.1):
+				wrong += 1
+			print("CHECK lamps: %s, setting %d: %.2f from the picture without it" % [thing[0], shown, apart])
+		thing[1].visible = false
+	print("CHECK lamps: %s, %d of 16 wrong" % ["FAILED" if wrong else "passed", wrong])
+
+func _seen(view: SubViewport, frames: int) -> PackedByteArray:
+	for k in frames:
+		await RenderingServer.frame_post_draw
+	var picture := view.get_texture().get_image()
+	picture.convert(Image.FORMAT_RGB8)
+	return picture.get_data()
+
+func _apart(a: PackedByteArray, b: PackedByteArray) -> float:
+	var sum := 0
+	for k in a.size():
+		sum += absi(a[k] - b[k])
+	return float(sum) / a.size()
 
 # Threads load meshes with bones (each makes a uniform set where it's loaded) while a page of small pictures is drawn, some of them
 # new each time. Does each still show its own?

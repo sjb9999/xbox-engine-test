@@ -1,5 +1,5 @@
 # Starts the packed app on this (throwaway) build machine, several times, and prints its log. No GPU here: the software adapter draws.
-param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets"), [int]$Seconds = 75)
+param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets", "check=lamps"), [int]$Seconds = 75)
 $ErrorActionPreference = "Stop"
 Import-Certificate -FilePath "$Package\XboxEngineTest.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $libs = Get-ChildItem $Package -Filter "*VCLibs*" | Select-Object -First 1
