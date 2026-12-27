@@ -102,6 +102,18 @@ cluster_render;
 layout(location = 0) out vec4 frag_color;
 #endif
 
+// Sets bits in a word that other invocations may be setting bits in at the same moment.
+// The result has to be used: on Xbox this operation does nothing when it isn't, and every cluster stays empty.
+// (Probably because the translation to DXIL declares it free of side effects, so a driver may leave it out.)
+// Writing back a word that has all its bits set changes nothing.
+uint set_bits(uint p_offset, uint p_bits) {
+	uint before = atomicOr(cluster_render.data[p_offset], p_bits);
+	if (before == 0xFFFFFFFFu) {
+		cluster_render.data[p_offset] = before;
+	}
+	return before;
+}
+
 void main() {
 	//convert from screen to cluster
 	uvec2 cluster = uvec2(gl_FragCoord.xy) >> state.screen_to_clusters_shift;
@@ -139,7 +151,7 @@ void main() {
 		cluster_thread_group_index = subgroupBallotExclusiveBitCount(mask);
 
 		if (cluster_thread_group_index == 0) {
-			aux = atomicOr(cluster_render.data[usage_write_offset], usage_write_bit);
+			aux = set_bits(usage_write_offset, usage_write_bit);
 		}
 	}
 
@@ -154,7 +166,7 @@ void main() {
 	if (!sc_use_helper_check || !gl_HelperInvocation) {
 		z_write_bit = subgroupOr(z_write_bit); //merge all Zs
 		if (cluster_thread_group_index == 0) {
-			aux = atomicOr(cluster_render.data[z_write_offset], z_write_bit);
+			aux = set_bits(z_write_offset, z_write_bit);
 		}
 	}
 
