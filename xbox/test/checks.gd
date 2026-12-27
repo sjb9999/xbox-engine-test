@@ -88,6 +88,11 @@ const SHOWN := "rendering/limits/cluster_builder/shown_elements"
 
 func _lamps() -> void:
 	print("CHECK lamps: at the start the setting is %s" % [ProjectSettings.get_setting(SHOWN)])
+	var method := RenderingServer.get_current_rendering_method()
+	print("CHECK lamps: drawn with %s" % method)
+	if method != "forward_plus":
+		print("CHECK lamps: FAILED, only Forward+ has clusters")
+		return
 	var view := SubViewport.new()
 	view.size = Vector2i(256, 256)
 	view.own_world_3d = true

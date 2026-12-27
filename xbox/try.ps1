@@ -12,6 +12,8 @@ Set-Content -Path "$state\gpu_breadcrumbs.txt" -Value "on" -Encoding ascii
 foreach ($word in $Words) {
   "`n===== options.txt: '$word'"
   Set-Content -Path "$state\options.txt" -Value $word -Encoding ascii
+  # After a start that ended early the next one uses Mobile, which has no clusters: that check asks for Forward+.
+  if ($word -eq "check=lamps") { Set-Content -Path "$state\renderer.txt" -Value "forward_plus" -Encoding ascii } else { Remove-Item "$state\renderer.txt" -ErrorAction SilentlyContinue }
   $started = Get-Date
   Start-Process explorer.exe "shell:AppsFolder\$family!App"
   Start-Sleep -Seconds $Seconds
@@ -24,7 +26,7 @@ foreach ($word in $Words) {
   }
   "Running: $([bool]$app), processor seconds: $($app.CPU)"
   # The software adapter takes its time, so of the slow pictures only those not waiting for it are of interest.
-  Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK|Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
+  Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK|renderer|Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
   if (-not $app) {
     "--- It ended by itself. The end of its log:"
     Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue -Tail 12
