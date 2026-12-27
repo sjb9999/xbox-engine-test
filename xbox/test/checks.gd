@@ -33,49 +33,52 @@ func _paint(k: int) -> Color:
 func _near(a: Color, b: Color) -> bool:
 	return absf(a.r - b.r) < 0.03 and absf(a.g - b.g) < 0.03 and absf(a.b - b.b) < 0.03
 
-# A texture of many layers, made while there are several upload workers: does every layer arrive?
+# A texture of many layers, made while other threads upload pictures nobody uses yet: does every layer arrive?
+# (Each layer goes through whichever upload worker is free, so then they're spread over several.)
+const LAYERS := 24
+const SIZE := 512
+var held := [[], [], []]
+
 func _layers() -> void:
 	var wrong := 0
 	var seen := 0
-	for turn in 8:
-		var threads: Array[Thread] = []
-		for k in 6:
-			var t := Thread.new()
-			t.start(_uploads.bind(k + turn))
-			threads.append(t)
-		for t in threads:
-			while t.is_alive():
-				await get_tree().process_frame
-			t.wait_to_finish()
-		for k in 6:
-			await get_tree().process_frame
+	for turn in 20:
 		var images: Array[Image] = []
-		for k in 12:
-			var image := Image.create_empty(1024, 1024, false, Image.FORMAT_RGBA8)
-			image.fill(_paint(k + turn * 12))
+		for k in LAYERS:
+			var image := Image.create_empty(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+			image.fill(_paint(k + turn * LAYERS))
 			images.append(image)
+		var threads: Array[Thread] = []
+		for k in held.size():
+			var t := Thread.new()
+			t.start(_uploads.bind(k))
+			threads.append(t)
+		OS.delay_msec(2 + turn % 5)
 		var layered := Texture2DArray.new()
 		layered.create_from_images(images)
+		for t in threads:
+			t.wait_to_finish()
 		for k in 4:
 			await get_tree().process_frame
 		var missing := PackedInt32Array()
-		for k in 12:
+		for k in LAYERS:
 			var back := layered.get_layer_data(k)
 			seen += 1
-			for at: Vector2i in [Vector2i(3, 3), Vector2i(512, 512), Vector2i(1020, 1020)]:
-				if back == null or not _near(back.get_pixelv(at), _paint(k + turn * 12)):
+			for at: Vector2i in [Vector2i(3, 3), Vector2i(SIZE / 2, SIZE / 2), Vector2i(SIZE - 4, SIZE - 4)]:
+				if back == null or not _near(back.get_pixelv(at), _paint(k + turn * LAYERS)):
 					missing.append(k)
 					wrong += 1
 					break
 		print("CHECK layers: turn %d, layers that didn't arrive: %s" % [turn, missing])
+		for k in held.size():
+			held[k].clear()
 	print("CHECK layers: %s, %d of %d wrong" % ["FAILED" if wrong else "passed", wrong, seen])
 
 func _uploads(k: int) -> void:
-	var kept: Array[ImageTexture] = []
-	for n in 12:
-		var image := Image.create_empty(1024, 1024, false, Image.FORMAT_RGBA8)
-		image.fill(_paint(k * 12 + n))
-		kept.append(ImageTexture.create_from_image(image))
+	var image := Image.create_empty(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	image.fill(Color.BLACK)
+	for n in 40:
+		held[k].append(ImageTexture.create_from_image(image))
 
 # Threads load meshes with bones (each makes a uniform set where it's loaded) while a page of small pictures is drawn, some of them
 # new each time. Does each still show its own?
