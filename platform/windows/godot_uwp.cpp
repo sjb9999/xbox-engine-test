@@ -571,7 +571,7 @@ static int godot_uwp_main() {
 		if (one == "split") {
 			// The renderer reads it: each picture in two command buffers again, as it was.
 			SetEnvironmentVariableW(L"GODOT_RD_SPLIT_SWAPCHAIN", L"1");
-			boot_log("option: each picture in two command buffers");
+			boot_log("option: each picture in two command buffers, and the queue waits for itself");
 		}
 	}
 	const std::string gpu_validation = read_local_flag(L"gpu_validation.txt");

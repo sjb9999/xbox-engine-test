@@ -169,6 +169,7 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 	GpuWatchD3D12 gpu_watch;
 	void _open_gpu_watch();
 	Microsoft::WRL::ComPtr<ID3D12Fence> stall_fence; // Only to try the watch: the GPU waits for it forever.
+	bool wait_for_own_queue = false; // As it was: a queue waits for semaphores it has signaled itself.
 	int stall_countdown = 0;
 	bool stall_signal = false;
 #endif
@@ -450,6 +451,7 @@ private:
 	struct SemaphoreInfo {
 		Microsoft::WRL::ComPtr<ID3D12Fence> d3d_fence = nullptr;
 		UINT64 fence_value = 0;
+		ID3D12CommandQueue *signal_queue = nullptr; // The last one that was told to signal it. Only compared.
 	};
 
 	virtual SemaphoreID semaphore_create() override;

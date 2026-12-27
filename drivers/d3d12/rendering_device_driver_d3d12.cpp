@@ -2538,6 +2538,13 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 #endif
 	for (uint32_t i = 0; i < p_wait_semaphores.size(); i++) {
 		const SemaphoreInfo *semaphore = (const SemaphoreInfo *)(p_wait_semaphores[i].id);
+#ifdef UWP_ENABLED
+		// A queue does what it's given in order, one call after another, so there's nothing to wait for if the signal is its own.
+		// On Xbox the GPU now and then seems to have stopped for good at such a wait, with everything before it done.
+		if (semaphore->signal_queue == command_queue->d3d_queue.Get() && !wait_for_own_queue) {
+			continue;
+		}
+#endif
 		command_queue->d3d_queue->Wait(semaphore->d3d_fence.Get(), semaphore->fence_value);
 #ifdef UWP_ENABLED
 		watch_waits.push_back({ semaphore->d3d_fence.Get(), semaphore->fence_value });
@@ -2560,6 +2567,7 @@ Error RenderingDeviceDriverD3D12::command_queue_execute_and_present(CommandQueue
 		for (uint32_t i = 0; i < p_cmd_semaphores.size(); i++) {
 			SemaphoreInfo *semaphore = (SemaphoreInfo *)(p_cmd_semaphores[i].id);
 			semaphore->fence_value++;
+			semaphore->signal_queue = command_queue->d3d_queue.Get();
 			command_queue->d3d_queue->Signal(semaphore->d3d_fence.Get(), semaphore->fence_value);
 #ifdef UWP_ENABLED
 			watch_signals.push_back({ semaphore->d3d_fence.Get(), semaphore->fence_value });
@@ -7182,6 +7190,8 @@ void RenderingDeviceDriverD3D12::_open_gpu_watch() {
 	settings.rescue = OS::get_singleton()->has_environment("GODOT_D3D12_RESCUE");
 	settings.give_up = GpuWatchPlatform::give_up;
 	gpu_watch.open(settings);
+
+	wait_for_own_queue = OS::get_singleton()->has_environment("GODOT_RD_SPLIT_SWAPCHAIN");
 
 	const String stall = OS::get_singleton()->get_environment("GODOT_D3D12_STALL");
 	if (!stall.is_empty() && SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(stall_fence.GetAddressOf())))) {
