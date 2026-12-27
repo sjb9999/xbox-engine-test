@@ -97,6 +97,9 @@ jobs:
           $libs = Get-ChildItem "$env:LOCALAPPDATA\Godot\build_deps" -Recurse -Filter "libNIR.windows.x86_64*.lib"
           if (-not $libs) { throw "libNIR not found" }
           python xbox/patch_static_crt_lib.py @($libs.FullName)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python xbox/patch_dxil_atomics.py @($libs.FullName)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Xbox parts first (a mistake shows early)
         if: ${{ inputs.engine_run == '' && !inputs.only_test }}
