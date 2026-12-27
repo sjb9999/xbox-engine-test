@@ -30,6 +30,7 @@
 
 #include "cluster_builder_rd.h"
 
+#include "core/config/project_settings.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_globals.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
 
@@ -427,6 +428,8 @@ void ClusterBuilderRD::begin(const Transform3D &p_view_transform, const Projecti
 	correction.set_depth_correction(p_flip_y);
 	projection = correction * projection;
 	adjusted_projection = correction * adjusted_projection;
+
+	shown_elements = GLOBAL_GET_CACHED(uint32_t, "rendering/limits/cluster_builder/shown_elements"); // It may be set at any time.
 
 	// Reset counts.
 	render_element_count = 0;

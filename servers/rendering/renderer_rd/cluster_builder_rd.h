@@ -172,6 +172,7 @@ private:
 
 	uint32_t cluster_count_by_type[ELEMENT_TYPE_MAX] = {};
 	uint32_t max_elements_by_type = 0;
+	uint32_t shown_elements = (1 << ELEMENT_TYPE_MAX) - 1; // One bit for each type; the others are left out, as if they weren't there.
 
 	RenderElementData *render_elements = nullptr;
 	uint32_t render_element_count = 0;
@@ -234,6 +235,10 @@ public:
 	void begin(const Transform3D &p_view_transform, const Projection &p_cam_projection, bool p_flip_y);
 
 	_FORCE_INLINE_ void add_light(LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) {
+		const ElementType element_type = p_type == LIGHT_TYPE_OMNI ? ELEMENT_TYPE_OMNI_LIGHT : (p_type == LIGHT_TYPE_SPOT ? ELEMENT_TYPE_SPOT_LIGHT : ELEMENT_TYPE_AREA_LIGHT);
+		if (!(shown_elements & (1 << element_type))) {
+			return;
+		}
 		if (p_type == LIGHT_TYPE_OMNI && cluster_count_by_type[ELEMENT_TYPE_OMNI_LIGHT] == max_elements_by_type) {
 			return; // Max number elements reached.
 		}
@@ -371,6 +376,9 @@ public:
 	}
 
 	_FORCE_INLINE_ void add_box(BoxType p_box_type, const Transform3D &p_transform, const Vector3 &p_half_size) {
+		if (!(shown_elements & (1 << (p_box_type == BOX_TYPE_DECAL ? ELEMENT_TYPE_DECAL : ELEMENT_TYPE_REFLECTION_PROBE)))) {
+			return;
+		}
 		if (p_box_type == BOX_TYPE_DECAL && cluster_count_by_type[ELEMENT_TYPE_DECAL] == max_elements_by_type) {
 			return; // Max number elements reached.
 		}

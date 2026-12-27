@@ -3803,6 +3803,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 1000);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
+	// The bits are ClusterBuilderRD's element types.
+#ifdef UWP_ENABLED
+	const int shown_elements = 0; // They were never seen on Xbox (see cluster_render.glsl), and what was made there looks right without them: a project asks for them.
+#else
+	const int shown_elements = 31;
+#endif
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/limits/cluster_builder/shown_elements", PROPERTY_HINT_FLAGS, "Omni Lights,Spot Lights,Area Lights,Decals,Reflection Probes"), shown_elements);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

@@ -3198,6 +3198,11 @@
 			Decreasing this value may improve GPU performance on certain setups, even if the maximum number of clustered elements is never reached in the project.
 			[b]Note:[/b] This setting is only effective when using the Forward+ rendering method, not Mobile and Compatibility.
 		</member>
+		<member name="rendering/limits/cluster_builder/shown_elements" type="int" setter="" getter="" default="31">
+			The kinds of clustered elements that are drawn: 1 for [OmniLight3D], 2 for [SpotLight3D], 4 for [AreaLight3D], 8 for [Decal] and 16 for [ReflectionProbe], added together. The others are left out as if they weren't there. It can be changed while the project runs, with [method set_setting], and counts from the next frame on.
+			[b]Note:[/b] On UWP (Xbox) the default is [code]0[/code].
+			[b]Note:[/b] This setting is only effective when using the Forward+ rendering method, not Mobile and Compatibility.
+		</member>
 		<member name="rendering/limits/global_shader_variables/buffer_size" type="int" setter="" getter="" default="65536">
 			The maximum number of uniforms that can be used by the global shader uniform buffer. Each item takes up one slot. In other words, a single uniform float and a uniform vec4 will take the same amount of space in the buffer.
 			[b]Note:[/b] When using the Compatibility renderer, most mobile devices (and all web exports) will be limited to a maximum size of 1024 due to hardware constraints.
