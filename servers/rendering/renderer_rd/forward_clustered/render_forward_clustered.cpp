@@ -298,6 +298,7 @@ void RenderForwardClustered::update() {
 	RendererSceneRenderRD::update();
 	_update_global_pipeline_data_requirements_from_project();
 	_update_global_pipeline_data_requirements_from_light_storage();
+	_update_specialized_only();
 }
 
 /// RENDERING ///
@@ -309,10 +310,16 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RD::DrawListID draw_list = p_draw_list;
 	RD::FramebufferFormatID framebuffer_format = p_framebuffer_Format;
 
-	//global scope bindings
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
+	const bool only_mark = p_params->missing_pipeline == MISSING_PIPELINE_MARK;
+	const bool skip_marked = specialized_only && p_params->missing_pipeline == MISSING_PIPELINE_SKIP;
+	const bool wait_for_specialized = specialized_only && p_params->missing_pipeline == MISSING_PIPELINE_WAIT;
+
+	if (!only_mark) {
+		//global scope bindings
+		RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
+		RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+		RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
+	}
 
 	RID prev_material_uniform_set;
 
@@ -350,6 +357,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		}
 
 		if (surf->owner->instance_count == 0) {
+			continue;
+		}
+
+		if (skip_marked && surf->skipped_scene == specialized_scene) {
+			// One of its passes has no pipeline yet. Equal elements after it are looked at by themselves.
 			continue;
 		}
 
@@ -494,7 +506,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		RID vertex_array_rd;
 		RID index_array_rd;
 		RID pipeline_rd;
-		const uint32_t ubershader_iterations = 2;
+		const uint32_t ubershader_iterations = specialized_only ? 1 : 2;
 		bool pipeline_valid = false;
 		while (pipeline_key.ubershader < ubershader_iterations) {
 			// Skeleton and blend shape.
@@ -521,7 +533,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
-				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader, pipeline_source);
+				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader || wait_for_specialized, pipeline_source);
 
 				if (pipeline_rd.is_valid()) {
 					pipeline_valid = true;
@@ -538,7 +550,18 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			}
 		}
 
-		if (pipeline_valid) {
+		if (!pipeline_valid && only_mark) {
+			for (uint32_t j = i; j < MIN(i + element_info.repeat, p_to_element); j++) {
+				if (p_params->elements[j]->skipped_scene != specialized_scene) {
+					p_params->elements[j]->skipped_scene = specialized_scene;
+					skipped_draws.increment();
+				}
+			}
+		} else if (!pipeline_valid && skip_marked) {
+			skipped_draws.increment();
+		}
+
+		if (pipeline_valid && !only_mark) {
 			if (!emulate_point_size) {
 				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
 			} else {
@@ -1609,7 +1632,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	}
 
 	if (render_shadows) {
-		_render_shadow_end();
+		_render_shadow_end(p_render_data->reflection_probe.is_null());
 	}
 
 	if (rb_data.is_valid() && ss_effects) {
@@ -2116,6 +2139,46 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
 
+	MissingPipeline missing_pipeline = MISSING_PIPELINE_WAIT;
+	if (specialized_only && rb_data.is_valid() && !is_reflection_probe) {
+		// Find out what isn't ready in any of its passes before the first of them, so that it's left out of them all: something in
+		// the depth buffer that's missing from the color would be a hole. This also asks for all of its pipelines at once.
+		missing_pipeline = MISSING_PIPELINE_SKIP;
+		specialized_scene++;
+
+		// These two are only set after the depth pre-pass.
+		bool directional_soft_shadows = false;
+		bool area_lights = false;
+		_get_light_specialization(p_render_data, directional_soft_shadows, area_lights);
+		SceneShaderForwardClustered::ShaderSpecialization color_specialization = base_specialization;
+		color_specialization.cluster_has_area_light = area_lights;
+
+		// The same flags as in the passes below.
+		const uint32_t mark_opaque_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
+		const uint32_t mark_alpha_flags = (color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS);
+
+		if (depth_pre_pass) {
+			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), directional_soft_shadows, RID(), get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
+			render_list_params.missing_pipeline = MISSING_PIPELINE_MARK;
+			_render_list(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(depth_framebuffer), &render_list_params, 0, render_list_params.element_count);
+		}
+		{
+			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, mark_opaque_flags, rb_data.is_null(), directional_soft_shadows, RID(), get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, color_specialization);
+			render_list_params.missing_pipeline = MISSING_PIPELINE_MARK;
+			_render_list(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(rb_data->get_color_pass_fb(mark_opaque_flags)), &render_list_params, 0, render_list_params.element_count);
+		}
+		if (!render_list[RENDER_LIST_MOTION].elements.is_empty()) {
+			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, color_pass_flags, rb_data.is_null(), directional_soft_shadows, RID(), get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, color_specialization);
+			render_list_params.missing_pipeline = MISSING_PIPELINE_MARK;
+			_render_list(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(color_framebuffer), &render_list_params, 0, render_list_params.element_count);
+		}
+		if (!render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
+			RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, mark_alpha_flags, rb_data.is_null(), directional_soft_shadows, RID(), get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, color_specialization);
+			render_list_params.missing_pipeline = MISSING_PIPELINE_MARK;
+			_render_list(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(rb_data->get_color_pass_fb(mark_alpha_flags)), &render_list_params, 0, render_list_params.element_count);
+		}
+	}
+
 	bool using_ssao = depth_pre_pass && !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssao_enabled(p_render_data->environment);
 
 	if (depth_pre_pass) { //depth pre pass
@@ -2139,6 +2202,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
+		render_list_params.missing_pipeline = missing_pipeline;
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
 		RD::get_singleton()->draw_command_end_label();
@@ -2222,6 +2286,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
+			render_list_params.missing_pipeline = missing_pipeline;
 			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
 		}
 
@@ -2248,6 +2313,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
 			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
+			render_list_params.missing_pipeline = missing_pipeline;
 			_render_list_with_draw_list(&render_list_params, color_framebuffer);
 
 			RD::get_singleton()->draw_command_end_label();
@@ -2424,6 +2490,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID alpha_framebuffer = rb_data.is_valid() ? rb_data->get_color_pass_fb(transparent_color_pass_flags) : color_only_framebuffer;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization);
+		render_list_params.missing_pipeline = missing_pipeline;
 		_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 	}
 
@@ -2896,11 +2963,17 @@ void RenderForwardClustered::_render_shadow_process() {
 
 	RD::get_singleton()->draw_command_end_label();
 }
-void RenderForwardClustered::_render_shadow_end() {
+void RenderForwardClustered::_render_shadow_end(bool p_may_skip) {
+	// Directional shadows are drawn again in every frame. The others are kept for as long as nothing moves.
+	const RID directional_framebuffer = p_may_skip ? RendererRD::LightStorage::get_singleton()->direction_shadow_get_fb() : RID();
+
 	RD::get_singleton()->draw_command_begin_label("Shadow Render");
 
 	for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
+		if (p_may_skip && shadow_pass.framebuffer == directional_framebuffer) {
+			render_list_parameters.missing_pipeline = MISSING_PIPELINE_SKIP;
+		}
 		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
 	}
 
@@ -4655,6 +4728,56 @@ static RD::FramebufferFormatID _get_reflection_probe_depth_framebuffer_format_fo
 	return RD::get_singleton()->framebuffer_format_create(Vector<RD::AttachmentFormat>(attachments));
 }
 
+bool RenderForwardClustered::_is_specialized_only_requested() {
+	// Not if the main thread renders, since it can't start a low priority task by itself when it has to wait for it.
+	return OS::get_singleton()->is_separate_thread_rendering_enabled() && GLOBAL_GET_CACHED(bool, "rendering/shader_compiler/specialized_pipelines_only");
+}
+
+void RenderForwardClustered::_update_specialized_only() {
+	const uint64_t skipped = skipped_draws.get();
+	skipped_draws_in_frame.set(skipped - skipped_draws_before_frame);
+	skipped_draws_before_frame = skipped;
+
+	const bool requested = _is_specialized_only_requested();
+	if (specialized_only && !requested) {
+		// Ask for the ubershader pipelines that weren't compiled in the meantime. Those that were are ignored.
+		global_pipeline_data_compiled.key = ~global_pipeline_data_required.key;
+	}
+	specialized_only = requested;
+}
+
+void RenderForwardClustered::_get_light_specialization(const RenderDataRD *p_render_data, bool &r_directional_soft_shadows, bool &r_area_lights) const {
+	// The same conditions as in LightStorage::update_light_buffers().
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	const bool show_area_lights = GLOBAL_GET_CACHED(uint32_t, "rendering/limits/cluster_builder/shown_elements") & (1 << ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT);
+	uint32_t directional_lights = 0;
+	r_directional_soft_shadows = false;
+	r_area_lights = false;
+
+	for (int i = 0; i < (int)p_render_data->lights->size(); i++) {
+		const RID light_instance = (*p_render_data->lights)[i];
+		if (!light_storage->owns_light_instance(light_instance)) {
+			continue;
+		}
+
+		const RID light = light_storage->light_instance_get_base_light(light_instance);
+		const RSE::LightType type = light_storage->light_get_type(light);
+		if (type == RSE::LIGHT_DIRECTIONAL) {
+			if (directional_lights >= light_storage->get_max_directional_lights() || light_storage->light_directional_get_sky_mode(light) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
+				continue;
+			}
+
+			directional_lights++;
+			if (light_storage->light_get_param(light, RSE::LIGHT_PARAM_SIZE) > 0.0 && light_storage->light_has_shadow(light) && light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_BLUR) > 0.0) {
+				r_directional_soft_shadows = true;
+			}
+		} else if (type == RSE::LIGHT_AREA && show_area_lights && !r_area_lights) {
+			const real_t distance = p_render_data->scene_data->cam_transform.origin.distance_to(light_storage->light_instance_get_base_transform(light_instance).origin);
+			r_area_lights = !light_storage->light_is_distance_fade_enabled(light) || distance <= light_storage->light_get_distance_fade_begin(light) + light_storage->light_get_distance_fade_length(light);
+		}
+	}
+}
+
 void RenderForwardClustered::_mesh_compile_pipeline_for_surface(SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, bool p_ubershader, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint64_t input_mask = p_shader->get_vertex_input_mask(r_pipeline_key.version, r_pipeline_key.color_pass_flags, p_ubershader);
@@ -4662,6 +4785,10 @@ void RenderForwardClustered::_mesh_compile_pipeline_for_surface(SceneShaderForwa
 	bool emulate_point_size = p_shader->uses_point_size && scene_shader.emulate_point_size;
 	r_pipeline_key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(p_mesh_surface, input_mask, p_instanced_surface, pipeline_motion_vectors, emulate_point_size);
 	r_pipeline_key.ubershader = p_ubershader;
+
+	if (p_ubershader && _is_specialized_only_requested()) {
+		return;
+	}
 
 	// A project may set this while it prepares, in the background, materials that won't be drawn for a while. Whatever does get
 	// drawn before its pipeline is there is waited for as usual.

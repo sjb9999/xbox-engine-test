@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/paged_allocator.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
@@ -219,6 +220,13 @@ private:
 	struct GeometryInstanceSurfaceDataCache;
 	struct RenderElementInfo;
 
+	// What a list does about a specialized pipeline that isn't ready, when only those are used (see `specialized_only`).
+	enum MissingPipeline {
+		MISSING_PIPELINE_WAIT, // For what's drawn once and kept (reflection probes, the shadows of still lights, baking).
+		MISSING_PIPELINE_SKIP, // For what's drawn again in the next frame.
+		MISSING_PIPELINE_MARK, // Nothing is drawn: surfaces whose pipeline isn't ready are marked, for the lists that skip.
+	};
+
 	struct RenderListParameters {
 		GeometryInstanceSurfaceDataCache **elements = nullptr;
 		RenderElementInfo *element_info = nullptr;
@@ -237,6 +245,7 @@ private:
 		uint32_t element_offset = 0;
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
+		MissingPipeline missing_pipeline = MISSING_PIPELINE_WAIT;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}) {
 			elements = p_elements;
@@ -535,6 +544,7 @@ private:
 		uint32_t flags = 0;
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
+		uint64_t skipped_scene = 0; // The last scene (see `specialized_scene`) it was left out of.
 
 		void *surface = nullptr;
 		RID material_uniform_set;
@@ -653,6 +663,17 @@ private:
 		};
 	};
 
+	// No ubershader pipelines: they aren't compiled ahead, and what has no specialized pipeline yet is left out of the picture.
+	bool specialized_only = false;
+	uint64_t specialized_scene = 0;
+	SafeNumeric<uint64_t> skipped_draws;
+	SafeNumeric<uint64_t> skipped_draws_in_frame;
+	uint64_t skipped_draws_before_frame = 0;
+
+	static bool _is_specialized_only_requested();
+	void _update_specialized_only();
+	void _get_light_specialization(const RenderDataRD *p_render_data, bool &r_directional_soft_shadows, bool &r_area_lights) const;
+
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};
 
@@ -770,7 +791,7 @@ private:
 	void _render_shadow_begin();
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
-	void _render_shadow_end();
+	void _render_shadow_end(bool p_may_skip = false);
 
 	/* Render Scene */
 	void _process_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections);
@@ -839,6 +860,7 @@ public:
 
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) override;
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source) override;
+	virtual uint64_t get_skipped_draws(bool p_in_frame) const override { return p_in_frame ? skipped_draws_in_frame.get() : skipped_draws.get(); }
 
 	/* SHADER LIBRARY */
 

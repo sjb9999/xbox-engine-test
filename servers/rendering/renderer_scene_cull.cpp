@@ -1592,6 +1592,10 @@ uint32_t RendererSceneCull::get_pipeline_compilations(RSE::PipelineSource p_sour
 	return scene_render->get_pipeline_compilations(p_source);
 }
 
+uint64_t RendererSceneCull::get_skipped_draws(bool p_in_frame) const {
+	return scene_render->get_skipped_draws(p_in_frame);
+}
+
 void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instance, List<PropertyInfo> *p_parameters) const {
 	ERR_FAIL_NULL(p_parameters);
 	const Instance *instance = instance_owner.get_or_null(p_instance);

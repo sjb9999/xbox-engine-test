@@ -3437,6 +3437,11 @@
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/use_zstd_compression" type="bool" setter="" getter="" default="true">
 		</member>
+		<member name="rendering/shader_compiler/specialized_pipelines_only" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Forward+ renderer doesn't compile ubershader pipelines, which takes most of the time spent on pipelines. Whatever has no specialized pipeline yet is left out of the picture until that's compiled in the background, instead of being drawn with the ubershader. See [constant RenderingServer.RENDERING_INFO_SKIPPED_DRAWS_IN_FRAME]. Reflection probes and the shadows of lights that aren't directional are kept once they're drawn, so they wait for the specialized pipeline.
+			Something that changes the pipelines of the whole scene (such as MSAA, temporal upscaling, depth fog or the quality of soft shadows) makes all of it disappear for as long as they compile.
+			It can be changed at any time. When it's disabled again, the ubershader pipelines that are missing are compiled in the background. Only used when rendering in a separate thread.
+		</member>
 		<member name="rendering/shading/overrides/force_lambert_over_burley" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], uses faster but lower-quality Lambert material lighting model instead of Burley.
 		</member>
