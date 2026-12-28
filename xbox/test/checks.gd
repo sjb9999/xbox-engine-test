@@ -530,7 +530,7 @@ func _effects() -> void:
 	var hard := await _settled()
 	soft.subsurf_scatter_enabled = true
 	soft.subsurf_scatter_strength = 1.0
-	await _effect("subsurface scattering", hard, 10, 0.1)
+	await _effect("subsurface scattering", hard, 10, 0.03)
 	skin.free()
 	crate.visible = true
 	var sparks := GPUParticles3D.new()
@@ -542,6 +542,9 @@ func _effects() -> void:
 	var flight := ParticleProcessMaterial.new()
 	flight.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
 	flight.emission_sphere_radius = 1.0
+	flight.gravity = Vector3.ZERO
+	sparks.position.y = 1.5
+	sparks.use_fixed_seed = true
 	sparks.process_material = flight
 	view.add_child(sparks)
 	await _effect("particles", plain, 60)
