@@ -329,6 +329,7 @@ func _programs() -> void:
 				break
 		_say(seen["neither"] == 0 and still >= 4 and _info(12) > skipped and _info(11) == 0, "%s turns up: pictures %s, %d left out in all, %d at most in one" % [kind, seen, _info(12) - skipped, most])
 		thing.free()
+		_say(_apart(await _seen(view, 4), plain) < 0.02, "%s is gone again" % kind)
 
 	var crate := _thing("solid")
 	crate.visible = true
@@ -348,6 +349,7 @@ func _programs() -> void:
 	# A still lamp's shadow and a reflection probe are drawn once and kept: nothing may be missing from them for good.
 	ProjectSettings.set_setting(SHOWN, 31)
 	var kept: Array[PackedByteArray] = []
+	var moved: Array[PackedByteArray] = []
 	for only: bool in [true, false]:
 		ProjectSettings.set_setting(ONLY, only)
 		await _seen(view, 3)
@@ -364,12 +366,38 @@ func _programs() -> void:
 		view.add_child(probe)
 		await _seen(view, 12)
 		kept.append(await _settled())
+		thing.visible = false
+		lamp.visible = false
+		probe.visible = false
+		# What moves has a pass of its own with motion vectors, and all pipelines are others.
+		view.use_taa = true
+		var mover := _thing("solid")
+		mover.visible = true
+		var before := _info(12)
+		for k in 200:
+			mover.position.x = sin(k * 0.4)
+			await RenderingServer.frame_post_draw
+			if k > 20 and _info(13) == 0 and _info(11) == 0: break
+		if only: _say(_info(12) > before and _info(11) == 0, "it moves: %d left out until all was there" % (_info(12) - before))
+		before = _info(12)
+		for k in 20:
+			mover.position.x = sin(k * 0.4)
+			await RenderingServer.frame_post_draw
+		_say(_info(12) == before, "it moves on: %d left out" % (_info(12) - before))
+		mover.position.x = 0.0
+		await _settled()
+		moved.append(await _seen(view, 48))
+		view.use_taa = false
+		mover.free()
+		await _settled()
 		if only:
 			_say(_compiled() == compiled, "%d ubershader pipelines while it's on" % (_compiled() - compiled))
 		thing.free()
 		lamp.free()
 		probe.free()
 	_say(_apart(kept[0], kept[1]) < 0.02 and _apart(kept[0], plain) > 1.0, "a lamp's shadow and a probe: %.2f apart with it on and off" % _apart(kept[0], kept[1]))
+
+	_say(_apart(moved[0], moved[1]) < 1.0 and _apart(moved[0], plain) > 3.0, "it stopped, smoothed over time: %.2f apart with it on and off" % _apart(moved[0], moved[1]))
 
 	# Off again: nothing's left out any more.
 	await _settled()
