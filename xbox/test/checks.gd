@@ -1,6 +1,6 @@
 extends Node
 # Two checks of the engine's bookkeeping while threads load things: "check=layers" and "check=sets" in options.txt,
-# and one of the elements that go through the light clusters: "check=lamps".
+# one of the elements that go through the light clusters: "check=lamps", and one of drawing without ubershaders: "check=programs".
 # Each looks at the picture that comes out, and prints CHECK lines for the log.
 
 const CELLS := 16
@@ -26,6 +26,8 @@ func _ready() -> void:
 		await _layers()
 	elif what == "lamps":
 		await _lamps()
+	elif what == "programs":
+		await _programs()
 	else:
 		await _sets()
 
@@ -139,7 +141,6 @@ func _lamps() -> void:
 		thing[1].visible = false
 		view.add_child(thing[1])
 	var plain := await _seen(view, 20)
-	var wrong := 0
 	for thing in things:
 		thing[1].visible = true
 		for shown: int in [0, thing[2], 31 - thing[2], 31]:
@@ -164,6 +165,214 @@ func _apart(a: PackedByteArray, b: PackedByteArray) -> float:
 	for k in a.size():
 		sum += absi(a[k] - b[k])
 	return float(sum) / a.size()
+
+# Things whose pipelines nobody has asked for yet turn up, with and without "specialized pipelines only". With it, every picture on the
+# way has to be either the one without the thing or the one with it: anything else is a hole, or a pass that disagrees with the others.
+const ONLY := "rendering/shader_compiler/specialized_pipelines_only"
+const KINDS := {
+	"solid": ["", "ALBEDO = vec3(0.8, 0.2, 0.1); ROUGHNESS = 0.4;", ""],
+	"waves": ["", "ALBEDO = vec3(0.1, 0.7, 0.2);", "VERTEX.y += 0.3 * sin(VERTEX.x * 6.0);"],
+	"glass": ["", "ALBEDO = vec3(0.2, 0.4, 0.9); ALPHA = 0.6;", ""],
+	"veil": ["render_mode depth_prepass_alpha;", "ALBEDO = vec3(0.9, 0.8, 0.2); ALPHA = UV.x > 0.5 ? 1.0 : 0.5;", ""],
+	"holes": ["render_mode cull_disabled;", "ALBEDO = vec3(0.7, 0.3, 0.8); if (fract(UV.x * 6.0) < 0.4) discard;", ""],
+	"crowd": ["", "ALBEDO = vec3(0.3, 0.8, 0.8);", ""],
+	"rows": ["", "ALBEDO = vec3(0.9, 0.5, 0.3); METALLIC = 0.5;", ""],
+}
+var view: SubViewport
+var wrong := 0
+
+func _info(which: int) -> int:
+	return RenderingServer.get_rendering_info(which as RenderingServer.RenderingInfo) # (By number: older engines don't have the last ones.)
+
+# A new shader each time, so its pipelines are new too.
+func _thing(kind: String) -> Node3D:
+	var shader := Shader.new()
+	var parts: Array = KINDS[kind]
+	shader.code = "shader_type spatial;\n%s\nvoid vertex() { %s }\nvoid fragment() { %s }\n" % [parts[0], parts[2], parts[1]]
+	if parts[2] == "":
+		shader.code = shader.code.replace("void vertex() {  }", "")
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	var box := BoxMesh.new()
+	box.size = Vector3(1.6, 1.0, 1.6) if kind not in ["crowd", "rows"] else Vector3(0.5, 0.5, 0.5)
+	box.subdivide_width = 8
+	box.material = material
+	var node := Node3D.new()
+	if kind == "crowd":
+		var many := MultiMesh.new()
+		many.transform_format = MultiMesh.TRANSFORM_3D
+		many.mesh = box
+		many.instance_count = 9
+		for k in 9:
+			many.set_instance_transform(k, Transform3D(Basis(), Vector3(k % 3 - 1, 0.5, k / 3 - 1)))
+		var crowd := MultiMeshInstance3D.new()
+		crowd.multimesh = many
+		node.add_child(crowd)
+	else:
+		for k in 9 if kind == "rows" else 1:
+			var one := MeshInstance3D.new()
+			one.mesh = box
+			one.position = Vector3(k % 3 - 1, 0.5, k / 3 - 1) if kind == "rows" else Vector3(0, 0.7, 0)
+			node.add_child(one)
+	node.visible = false
+	view.add_child(node)
+	return node
+
+func _shades(node: Node3D, on: bool) -> void:
+	for part: GeometryInstance3D in node.get_children():
+		part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+# Until nothing is being compiled and nothing was left out for a few pictures.
+func _settled() -> PackedByteArray:
+	var still := 0
+	var before := -1
+	for k in 300:
+		await RenderingServer.frame_post_draw
+		var now := _info(12)
+		still = still + 1 if now == before and _info(13) == 0 else 0
+		before = now
+		if still >= (6 if ProjectSettings.has_setting(ONLY) else 60): # (Older engines don't say what's being compiled.)
+			return await _seen(view, 1)
+	_say(false, "it never settled: %d still being compiled, %d left out in the last picture" % [_info(13), _info(11)])
+	return await _seen(view, 1)
+
+func _say(right: bool, text: String) -> void:
+	if not right:
+		wrong += 1
+	print("CHECK programs: %s%s" % ["" if right else "WRONG, ", text])
+
+func _compiled() -> int:
+	return _info(7) + _info(8) + _info(9)
+
+func _programs() -> void:
+	view = SubViewport.new()
+	view.size = Vector2i(256, 256)
+	view.own_world_3d = true
+	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(view)
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color(0.1, 0.15, 0.3)
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color(0.4, 0.4, 0.4)
+	environment.ssao_enabled = true
+	var camera := Camera3D.new()
+	camera.environment = environment
+	view.add_child(camera)
+	camera.look_at_from_position(Vector3(0, 3, 3.5), Vector3.ZERO)
+	var ground := MeshInstance3D.new()
+	ground.mesh = PlaneMesh.new()
+	(ground.mesh as PlaneMesh).size = Vector2(8, 8)
+	view.add_child(ground)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, 35, 0)
+	sun.shadow_enabled = true
+	sun.light_angular_distance = 1.0
+	sun.directional_shadow_max_distance = 20.0
+	view.add_child(sun)
+	var method := RenderingServer.get_current_rendering_method()
+	print("CHECK programs: drawn with %s, the setting is %s" % [method, ProjectSettings.get_setting(ONLY, "not there")])
+
+	# As it always was. The sums are for comparing engines.
+	var plain := await _settled()
+	print("CHECK programs: picture of nothing %s" % [_sum(plain)])
+	var with := {}
+	var unshaded := {}
+	for kind: String in KINDS:
+		var thing := _thing(kind)
+		thing.visible = true
+		with[kind] = await _settled()
+		_shades(thing, false)
+		unshaded[kind] = await _settled()
+		thing.free()
+		print("CHECK programs: picture of %s %s, %.2f from nothing" % [kind, _sum(with[kind]), _apart(with[kind], plain)])
+	environment.fog_mode = Environment.FOG_MODE_DEPTH
+	environment.fog_enabled = true
+	environment.fog_depth_end = 10.0
+	var fog := await _settled()
+	environment.fog_enabled = false
+	environment.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	print("CHECK programs: picture of fog %s" % [_sum(fog)])
+	if not ProjectSettings.has_setting(ONLY) or method != "forward_plus":
+		print("CHECK programs: FAILED, there's nothing more to check in this engine")
+		return
+	_say(_info(12) == 0, "%d left out while it's off" % _info(12))
+
+	ProjectSettings.set_setting(ONLY, true)
+	await _seen(view, 3)
+	_say(_apart(await _settled(), plain) < 0.02, "the picture of nothing is the same with it on")
+	var compiled := _compiled()
+	for kind: String in KINDS:
+		var thing := _thing(kind)
+		var skipped := _info(12)
+		thing.visible = true
+		var seen := {"without": 0, "with": 0, "no shade yet": 0, "neither": 0}
+		var still := 0
+		var most := 0
+		for k in 300:
+			var before := _info(12)
+			var picture := await _seen(view, 1)
+			var which := "neither"
+			if _apart(picture, plain) < 0.02: which = "without"
+			elif _apart(picture, with[kind]) < 0.02: which = "with"
+			elif _apart(picture, unshaded[kind]) < 0.02: which = "no shade yet"
+			seen[which] += 1
+			most = maxi(most, _info(11))
+			still = still + 1 if which == "with" and _info(12) == before and _info(13) == 0 else 0
+			if still >= 4:
+				break
+		_say(seen["neither"] == 0 and still >= 4 and _info(12) > skipped and _info(11) == 0, "%s turns up: pictures %s, %d left out in all, %d at most in one" % [kind, seen, _info(12) - skipped, most])
+		thing.free()
+
+	var skipped := _info(12)
+	environment.fog_mode = Environment.FOG_MODE_DEPTH
+	environment.fog_enabled = true
+	var away := _apart(await _settled(), fog)
+	_say(away < 0.02 and _info(12) > skipped, "fog by depth: %.2f from the picture without it, %d left out on the way" % [away, _info(12) - skipped])
+	environment.fog_enabled = false
+	environment.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	await _settled()
+
+	# A still lamp's shadow and a reflection probe are drawn once and kept: nothing may be missing from them for good.
+	ProjectSettings.set_setting(SHOWN, 31)
+	var kept: Array[PackedByteArray] = []
+	for only: bool in [true, false]:
+		ProjectSettings.set_setting(ONLY, only)
+		await _seen(view, 3)
+		var thing := _thing("waves")
+		thing.position = Vector3(0.8, 0, 0)
+		thing.visible = true
+		var lamp := OmniLight3D.new()
+		lamp.position = Vector3(-1.5, 2.5, 0.5)
+		lamp.light_energy = 4.0
+		lamp.shadow_enabled = true
+		view.add_child(lamp)
+		var probe := ReflectionProbe.new()
+		probe.size = Vector3(8, 6, 8)
+		view.add_child(probe)
+		await _seen(view, 12)
+		kept.append(await _settled())
+		if only:
+			_say(_compiled() == compiled, "%d ubershader pipelines while it's on" % (_compiled() - compiled))
+		thing.free()
+		lamp.free()
+		probe.free()
+	_say(_apart(kept[0], kept[1]) < 0.02 and _apart(kept[0], plain) > 1.0, "a lamp's shadow and a probe: %.2f apart with it on and off" % _apart(kept[0], kept[1]))
+
+	# Off again: nothing's left out any more.
+	await _settled()
+	skipped = _info(12)
+	var last := _thing("solid")
+	last.visible = true
+	var end := await _settled()
+	_say(_apart(end, with["solid"]) < 0.02 and _info(12) == skipped and _compiled() > compiled, "off again: %.2f from the first picture, %d left out, %d ubershader pipelines" % [_apart(end, with["solid"]), _info(12) - skipped, _compiled() - compiled])
+	print("CHECK programs: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+
+func _sum(picture: PackedByteArray) -> String:
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(picture)
+	return hash.finish().hex_encode().left(16)
 
 # Threads load meshes with bones (each makes a uniform set where it's loaded) while a page of small pictures is drawn, some of them
 # new each time. Does each still show its own?
