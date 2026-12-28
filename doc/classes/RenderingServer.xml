@@ -6237,7 +6237,7 @@
 			Number of pipeline compilations that were triggered to optimize the current scene. These compilations are done in the background and should not cause any stutters whatsoever.
 		</constant>
 		<constant name="RENDERING_INFO_SKIPPED_DRAWS_IN_FRAME" value="11" enum="RenderingInfo">
-			Number of draws that were left out of the last finished frame, in all viewports, because their pipeline wasn't ready. Always [code]0[/code] unless [member ProjectSettings.rendering/shader_compiler/specialized_pipelines_only] is enabled.
+			Number of draws that were left out of the last finished frame, in all viewports, because their pipeline wasn't ready. Always [code]0[/code] unless [member ProjectSettings.rendering/shader_compiler/measured_only] is enabled.
 		</constant>
 		<constant name="RENDERING_INFO_SKIPPED_DRAWS" value="12" enum="RenderingInfo">
 			Number of draws that were left out for that reason since the start. If it went up while a [SubViewport] that's only updated once was drawn, its picture may be incomplete.

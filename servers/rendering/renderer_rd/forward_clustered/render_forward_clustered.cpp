@@ -4730,7 +4730,7 @@ static RD::FramebufferFormatID _get_reflection_probe_depth_framebuffer_format_fo
 
 bool RenderForwardClustered::_is_specialized_only_requested() {
 	// Not if the main thread renders, since it can't start a low priority task by itself when it has to wait for it.
-	return OS::get_singleton()->is_separate_thread_rendering_enabled() && GLOBAL_GET_CACHED(bool, "rendering/shader_compiler/specialized_pipelines_only");
+	return OS::get_singleton()->is_separate_thread_rendering_enabled() && GLOBAL_GET_CACHED(bool, "rendering/shader_compiler/measured_only");
 }
 
 void RenderForwardClustered::_update_specialized_only() {

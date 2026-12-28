@@ -166,9 +166,9 @@ func _apart(a: PackedByteArray, b: PackedByteArray) -> float:
 		sum += absi(a[k] - b[k])
 	return float(sum) / a.size()
 
-# Things whose pipelines nobody has asked for yet turn up, with and without "specialized pipelines only". With it, every picture on the
+# Things whose pipelines nobody has asked for yet turn up, with and without "measured only". With it, every picture on the
 # way has to be either the one without the thing or the one with it: anything else is a hole, or a pass that disagrees with the others.
-const ONLY := "rendering/shader_compiler/specialized_pipelines_only"
+const ONLY := "rendering/shader_compiler/measured_only"
 const KINDS := {
 	"solid": ["", "ALBEDO = vec3(0.8, 0.2, 0.1); ROUGHNESS = 0.4;", ""],
 	"waves": ["", "ALBEDO = vec3(0.1, 0.7, 0.2);", "VERTEX.y += 0.3 * sin(VERTEX.x * 6.0);"],
