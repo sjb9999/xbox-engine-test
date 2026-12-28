@@ -434,17 +434,7 @@ func _leave() -> void:
 		print("CHECK leave: FAILED, there's nothing to check in this engine")
 		return
 	ProjectSettings.set_setting(SHOWN, 0)
-	environment.volumetric_fog_enabled = true
 	environment.volumetric_fog_density = 0.08
-	var misty := {}
-	var clear := {}
-	for mist: bool in [true, false]:
-		environment.volumetric_fog_enabled = mist
-		for kind: String in KINDS:
-			var thing := _thing(kind)
-			thing.visible = true
-			(misty if mist else clear)[kind] = await _settled()
-			thing.free()
 	for only: bool in [false, true]:
 		ProjectSettings.set_setting(ONLY, only)
 		for mist: bool in [true, false]:
@@ -452,10 +442,18 @@ func _leave() -> void:
 			for kind: String in KINDS:
 				var thing := _thing(kind)
 				thing.visible = true
+				# (Fog in the air is smoothed over time: it has to come to rest, and how far two pictures of the same are apart is the measure.)
+				ProjectSettings.set_setting(LEAVE, false)
+				for i in 5 if mist else 1:
+					await _settled()
+				var before := await _settled()
 				ProjectSettings.set_setting(LEAVE, true)
-				var apart := _apart(await _settled(), (misty if mist else clear)[kind])
-				# (Fog in the air is smoothed over time.)
-				_say(apart < (0.5 if mist else 0.02), "%s%s with code left out%s: %.3f from the picture with it" % [kind, " in mist" if mist else "", ", no ubershaders" if only else "", apart])
+				var without := await _settled()
+				ProjectSettings.set_setting(LEAVE, false)
+				var after := await _settled()
+				var apart := maxf(_apart(without, before), _apart(without, after))
+				var same := _apart(before, after)
+				_say(apart <= same + 0.02, "%s%s%s: %.3f from the picture with the code, two of those are %.3f apart" % [kind, " in mist" if mist else "", ", no ubershaders" if only else "", apart, same])
 				thing.free()
 	environment.volumetric_fog_enabled = false
 	# There and back: new pipelines the first time only.
@@ -470,27 +468,35 @@ func _leave() -> void:
 		counts.append(_info(10) - before)
 	_say(counts[1] > 0 and counts[2] == 0 and counts[3] == 0, "pipelines made for: first %d, left out %d, not left out again %d, left out again %d" % counts)
 	crate.free()
-	# How long do new shaders take? On the software adapter it's only a hint.
+	# How long do the pipelines alone take? The shaders are there already, made with the other setting. On the software adapter it's only a hint.
 	ProjectSettings.set_setting(ONLY, true)
 	var took := {false: 0, true: 0}
+	var made := {false: 0, true: 0}
+	var idle := 0
 	var number := 0
 	for round_ in 4:
 		for leave: bool in [false, true] if round_ % 2 == 0 else [true, false]:
-			ProjectSettings.set_setting(LEAVE, leave)
-			await _settled()
+			ProjectSettings.set_setting(LEAVE, not leave)
 			var things: Array[Node3D] = []
 			for k in 6:
 				var thing := _thing("solid", "ALBEDO = vec3(0.8, 0.2, %f); ROUGHNESS = 0.4;" % (0.001 * (number + 1)))
 				number += 1
-				things.append(thing)
-			var from := Time.get_ticks_msec()
-			for thing in things:
 				thing.visible = true
+				things.append(thing)
+			await _settled()
+			await _settled()
+			var from := Time.get_ticks_msec()
+			await _settled()
+			idle += Time.get_ticks_msec() - from
+			var before := _info(10)
+			from = Time.get_ticks_msec()
+			ProjectSettings.set_setting(LEAVE, leave)
 			await _settled()
 			took[leave] += Time.get_ticks_msec() - from
+			made[leave] += _info(10) - before
 			for thing in things:
 				thing.free()
-	print("CHECK leave: 24 new shaders took %d ms as they are and %d ms with code left out" % [took[false], took[true]])
+	print("CHECK leave: %d pipelines took %d ms as they are and %d took %d ms with code left out (waiting for nothing: %d ms)" % [made[false], took[false], made[true], took[true], idle / 2])
 	print("CHECK leave: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
 
 # Effects that a project may never use. The sums and distances are for comparing engines: set up at the start or at their first use, they have to look the same.
