@@ -1,5 +1,5 @@
 # Starts the packed app on this (throwaway) build machine, several times, and prints its log. No GPU here: the software adapter draws.
-param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets", "check=lamps", "check=programs", "check=leave", "check=effects"), [int]$Seconds = 75)
+param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets", "check=lamps", "check=programs", "check=leave", "check=time", "check=effects"), [int]$Seconds = 75)
 $ErrorActionPreference = "Stop"
 Import-Certificate -FilePath "$Package\XboxEngineTest.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $libs = Get-ChildItem $Package -Filter "*VCLibs*" | Select-Object -First 1
@@ -13,10 +13,10 @@ foreach ($word in $Words) {
   "`n===== options.txt: '$word'"
   Set-Content -Path "$state\options.txt" -Value $word -Encoding ascii
   # After a start that ended early the next one uses Mobile, which has no clusters: that check asks for Forward+.
-  if ($word -in "check=lamps", "check=programs", "check=leave", "check=effects") { Set-Content -Path "$state\renderer.txt" -Value "forward_plus" -Encoding ascii } else { Remove-Item "$state\renderer.txt" -ErrorAction SilentlyContinue }
+  if ($word -in "check=lamps", "check=programs", "check=leave", "check=time", "check=effects") { Set-Content -Path "$state\renderer.txt" -Value "forward_plus" -Encoding ascii } else { Remove-Item "$state\renderer.txt" -ErrorAction SilentlyContinue }
   $started = Get-Date
   Start-Process explorer.exe "shell:AppsFolder\$family!App"
-  Start-Sleep -Seconds $(if ($word -in "check=programs", "check=leave", "check=effects") { 4 * $Seconds } elseif ($word -eq "check=lamps") { 2 * $Seconds } else { $Seconds })
+  Start-Sleep -Seconds $(if ($word -in "check=programs", "check=leave", "check=time", "check=effects") { 4 * $Seconds } elseif ($word -eq "check=lamps") { 2 * $Seconds } else { $Seconds })
   $app = Get-Process -Name game -ErrorAction SilentlyContinue
   if ($word -eq "stall=stop") {
     "--- The run before the last one ($($started.ToString("HH:mm:ss")); running now since $($app.StartTime)):"

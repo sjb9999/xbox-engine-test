@@ -31,6 +31,8 @@ func _ready() -> void:
 		await _programs()
 	elif what == "leave":
 		await _leave()
+	elif what == "time":
+		await _leave_time()
 	elif what == "effects":
 		await _effects()
 	else:
@@ -468,6 +470,11 @@ func _leave() -> void:
 		counts.append(_info(10) - before)
 	_say(counts[1] > 0 and counts[2] == 0 and counts[3] == 0, "pipelines made for: first %d, left out %d, not left out again %d, left out again %d" % counts)
 	crate.free()
+	print("CHECK leave: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+
+func _leave_time() -> void:
+	_stage()
+	ProjectSettings.set_setting(SHOWN, 0)
 	# How long do the pipelines alone take? The shaders are there already, made with the other setting. On the software adapter it's only a hint.
 	ProjectSettings.set_setting(ONLY, true)
 	var took := {false: 0, true: 0}
@@ -496,8 +503,7 @@ func _leave() -> void:
 			made[leave] += _info(10) - before
 			for thing in things:
 				thing.free()
-	print("CHECK leave: %d pipelines took %d ms as they are and %d took %d ms with code left out (waiting for nothing: %d ms)" % [made[false], took[false], made[true], took[true], idle / 2])
-	print("CHECK leave: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+	print("CHECK time: %d pipelines took %d ms as they are and %d took %d ms with code left out (waiting for nothing: %d ms)" % [made[false], took[false], made[true], took[true], idle / 2])
 
 # Effects that a project may never use. The sums and distances are for comparing engines: set up at the start or at their first use, they have to look the same.
 func _effects() -> void:
