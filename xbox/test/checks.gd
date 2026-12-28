@@ -1,6 +1,7 @@
 extends Node
 # Two checks of the engine's bookkeeping while threads load things: "check=layers" and "check=sets" in options.txt,
-# one of the elements that go through the light clusters: "check=lamps", and one of drawing without ubershaders: "check=programs".
+# one of the elements that go through the light clusters: "check=lamps", one of drawing without ubershaders: "check=programs",
+# one of leaving code out of the pipelines: "check=leave", and one of the effects that may be set up at their first use: "check=effects".
 # Each looks at the picture that comes out, and prints CHECK lines for the log.
 
 const CELLS := 16
@@ -28,6 +29,10 @@ func _ready() -> void:
 		await _lamps()
 	elif what == "programs":
 		await _programs()
+	elif what == "leave":
+		await _leave()
+	elif what == "effects":
+		await _effects()
 	else:
 		await _sets()
 
@@ -141,17 +146,21 @@ func _lamps() -> void:
 		thing[1].visible = false
 		view.add_child(thing[1])
 	var plain := await _seen(view, 20)
-	for thing in things:
-		thing[1].visible = true
-		for shown: int in [0, thing[2], 31 - thing[2], 31]:
-			ProjectSettings.set_setting(SHOWN, shown)
-			var apart := _apart(await _seen(view, 12), plain)
-			var wanted: bool = shown & thing[2] != 0
-			if (apart > 1.5) != wanted or (not wanted and apart > 0.1):
-				wrong += 1
-			print("CHECK lamps: %s, setting %d: %.2f from the picture without it" % [thing[0], shown, apart])
-		thing[1].visible = false
-	print("CHECK lamps: %s, %d of 16 wrong" % ["FAILED" if wrong else "passed", wrong])
+	var rounds := [false, true] if ProjectSettings.has_setting(LEAVE) else [false]
+	for leave: bool in rounds:
+		if ProjectSettings.has_setting(LEAVE):
+			ProjectSettings.set_setting(LEAVE, leave)
+		for thing in things:
+			thing[1].visible = true
+			for shown: int in [0, thing[2], 31 - thing[2], 31]:
+				ProjectSettings.set_setting(SHOWN, shown)
+				var apart := _apart(await _seen(view, 12), plain)
+				var wanted: bool = shown & thing[2] != 0
+				if (apart > 1.5) != wanted or (not wanted and apart > 0.1):
+					wrong += 1
+				print("CHECK lamps: %s%s, setting %d: %.2f from the picture without it" % ["with code left out, " if leave else "", thing[0], shown, apart])
+			thing[1].visible = false
+	print("CHECK lamps: %s, %d of %d wrong" % ["FAILED" if wrong else "passed", wrong, 16 * rounds.size()])
 
 func _seen(view: SubViewport, frames: int) -> PackedByteArray:
 	for k in frames:
@@ -169,6 +178,8 @@ func _apart(a: PackedByteArray, b: PackedByteArray) -> float:
 # Things whose pipelines nobody has asked for yet turn up, with and without "measured only". With it, every picture on the
 # way has to be either the one without the thing or the one with it: anything else is a hole, or a pass that disagrees with the others.
 const ONLY := "rendering/shader_compiler/measured_only"
+const LEAVE := "rendering/shader_compiler/leave_out_unshown_elements"
+const FIRST_USE := "rendering/shader_compiler/effects_at_first_use"
 const KINDS := {
 	"solid": ["", "ALBEDO = vec3(0.8, 0.2, 0.1); ROUGHNESS = 0.4;", ""],
 	"waves": ["", "ALBEDO = vec3(0.1, 0.7, 0.2);", "VERTEX.y += 0.3 * sin(VERTEX.x * 6.0);"],
@@ -185,9 +196,11 @@ func _info(which: int) -> int:
 	return RenderingServer.get_rendering_info(which as RenderingServer.RenderingInfo) # (By number: older engines don't have the last ones.)
 
 # A new shader each time, so its pipelines are new too.
-func _thing(kind: String) -> Node3D:
+func _thing(kind: String, paint := "") -> Node3D:
 	var shader := Shader.new()
-	var parts: Array = KINDS[kind]
+	var parts: Array = KINDS[kind].duplicate()
+	if paint != "":
+		parts[1] = paint
 	shader.code = "shader_type spatial;\n%s\nvoid vertex() { %s }\nvoid fragment() { %s }\n" % [parts[0], parts[2], parts[1]]
 	if parts[2] == "":
 		shader.code = shader.code.replace("void vertex() {  }", "")
@@ -239,12 +252,13 @@ func _settled() -> PackedByteArray:
 func _say(right: bool, text: String) -> void:
 	if not right:
 		wrong += 1
-	print("CHECK programs: %s%s" % ["" if right else "WRONG, ", text])
+	print("CHECK %s: %s%s" % [what, "" if right else "WRONG, ", text])
 
 func _compiled() -> int:
 	return _info(7) + _info(8) + _info(9)
 
-func _programs() -> void:
+# A picture of a floor in the sun, for the checks below.
+func _stage() -> Environment:
 	view = SubViewport.new()
 	view.size = Vector2i(256, 256)
 	view.own_world_3d = true
@@ -270,6 +284,10 @@ func _programs() -> void:
 	sun.light_angular_distance = 1.0
 	sun.directional_shadow_max_distance = 20.0
 	view.add_child(sun)
+	return environment
+
+func _programs() -> void:
+	var environment := _stage()
 	var method := RenderingServer.get_current_rendering_method()
 	print("CHECK programs: drawn with %s, the setting is %s" % [method, ProjectSettings.get_setting(ONLY, "not there")])
 
@@ -407,6 +425,185 @@ func _programs() -> void:
 	var end := await _settled()
 	_say(_apart(end, with["solid"]) < 0.02 and _info(12) == skipped and _compiled() > compiled, "off again: %.2f from the first picture, %d left out, %d ubershader pipelines" % [_apart(end, with["solid"]), _info(12) - skipped, _compiled() - compiled])
 	print("CHECK programs: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+
+# The code for what isn't shown is left out of the color pipelines: the pictures have to stay the same, with and without ubershaders.
+func _leave() -> void:
+	var environment := _stage()
+	var method := RenderingServer.get_current_rendering_method()
+	if not ProjectSettings.has_setting(LEAVE) or method != "forward_plus":
+		print("CHECK leave: FAILED, there's nothing to check in this engine")
+		return
+	ProjectSettings.set_setting(SHOWN, 0)
+	environment.volumetric_fog_enabled = true
+	environment.volumetric_fog_density = 0.08
+	var misty := {}
+	var clear := {}
+	for mist: bool in [true, false]:
+		environment.volumetric_fog_enabled = mist
+		for kind: String in KINDS:
+			var thing := _thing(kind)
+			thing.visible = true
+			(misty if mist else clear)[kind] = await _settled()
+			thing.free()
+	for only: bool in [false, true]:
+		ProjectSettings.set_setting(ONLY, only)
+		for mist: bool in [true, false]:
+			environment.volumetric_fog_enabled = mist
+			for kind: String in KINDS:
+				var thing := _thing(kind)
+				thing.visible = true
+				ProjectSettings.set_setting(LEAVE, true)
+				var apart := _apart(await _settled(), (misty if mist else clear)[kind])
+				# (Fog in the air is smoothed over time.)
+				_say(apart < (0.5 if mist else 0.02), "%s%s with code left out%s: %.3f from the picture with it" % [kind, " in mist" if mist else "", ", no ubershaders" if only else "", apart])
+				thing.free()
+	environment.volumetric_fog_enabled = false
+	# There and back: new pipelines the first time only.
+	ProjectSettings.set_setting(ONLY, false)
+	var crate := _thing("solid")
+	crate.visible = true
+	var counts: Array[int] = []
+	for leave: bool in [false, true, false, true]:
+		ProjectSettings.set_setting(LEAVE, leave)
+		var before := _info(10)
+		await _settled()
+		counts.append(_info(10) - before)
+	_say(counts[1] > 0 and counts[2] == 0 and counts[3] == 0, "pipelines made for: first %d, left out %d, not left out again %d, left out again %d" % counts)
+	crate.free()
+	# How long do new shaders take? On the software adapter it's only a hint.
+	ProjectSettings.set_setting(ONLY, true)
+	var took := {false: 0, true: 0}
+	var number := 0
+	for round_ in 4:
+		for leave: bool in [false, true] if round_ % 2 == 0 else [true, false]:
+			ProjectSettings.set_setting(LEAVE, leave)
+			await _settled()
+			var things: Array[Node3D] = []
+			for k in 6:
+				var thing := _thing("solid", "ALBEDO = vec3(0.8, 0.2, %f); ROUGHNESS = 0.4;" % (0.001 * (number + 1)))
+				number += 1
+				things.append(thing)
+			var from := Time.get_ticks_msec()
+			for thing in things:
+				thing.visible = true
+			await _settled()
+			took[leave] += Time.get_ticks_msec() - from
+			for thing in things:
+				thing.free()
+	print("CHECK leave: 24 new shaders took %d ms as they are and %d ms with code left out" % [took[false], took[true]])
+	print("CHECK leave: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+
+# Effects that a project may never use. The sums and distances are for comparing engines: set up at the start or at their first use, they have to look the same.
+func _effects() -> void:
+	var environment := _stage()
+	var crate := _thing("solid")
+	crate.visible = true
+	print("CHECK effects: drawn with %s, set up at first use: %s" % [RenderingServer.get_current_rendering_method(), ProjectSettings.get_setting(FIRST_USE, "not there")])
+	var plain := await _settled()
+	print("CHECK effects: nothing %s" % _sum(plain))
+	var camera := view.get_camera_3d()
+	var blur := CameraAttributesPractical.new()
+	blur.dof_blur_far_enabled = true
+	blur.dof_blur_far_distance = 2.0
+	blur.dof_blur_far_transition = 1.0
+	blur.dof_blur_amount = 0.3
+	camera.attributes = blur
+	await _effect("lens blur", plain)
+	var bright := CameraAttributesPractical.new()
+	bright.auto_exposure_enabled = true
+	bright.auto_exposure_speed = 20.0
+	bright.auto_exposure_scale = 0.8
+	camera.attributes = bright
+	await _effect("auto exposure", plain, 60)
+	camera.attributes = null
+	view.use_taa = true
+	await _effect("taa", plain, 60, 0.02)
+	view.use_taa = false
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	view.scaling_3d_scale = 0.6
+	await _effect("fsr2", plain, 60, 0.1)
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	view.scaling_3d_scale = 1.0
+	crate.visible = false
+	var skin := MeshInstance3D.new()
+	skin.mesh = SphereMesh.new()
+	skin.position.y = 0.6
+	var soft := StandardMaterial3D.new()
+	soft.albedo_color = Color(0.9, 0.6, 0.5)
+	skin.material_override = soft
+	view.add_child(skin)
+	var hard := await _settled()
+	soft.subsurf_scatter_enabled = true
+	soft.subsurf_scatter_strength = 1.0
+	await _effect("subsurface scattering", hard, 10, 0.1)
+	skin.free()
+	crate.visible = true
+	var sparks := GPUParticles3D.new()
+	sparks.amount = 64
+	sparks.lifetime = 1.0
+	sparks.preprocess = 1.0
+	sparks.draw_pass_1 = BoxMesh.new()
+	(sparks.draw_pass_1 as BoxMesh).size = Vector3(0.2, 0.2, 0.2)
+	var flight := ParticleProcessMaterial.new()
+	flight.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	flight.emission_sphere_radius = 1.0
+	sparks.process_material = flight
+	view.add_child(sparks)
+	await _effect("particles", plain, 60)
+	sparks.draw_order = GPUParticles3D.DRAW_ORDER_VIEW_DEPTH
+	await _effect("particles, sorted", plain, 60)
+	sparks.free()
+	crate.free()
+
+	# 2D: a lamp, something in its way, and the distance to that.
+	view.disable_3d = true
+	view.sdf_scale = Viewport.SDF_SCALE_100_PERCENT
+	var white := Image.create_empty(256, 256, false, Image.FORMAT_RGBA8)
+	white.fill(Color.WHITE)
+	var page := Sprite2D.new()
+	page.texture = ImageTexture.create_from_image(white)
+	page.position = Vector2(128, 128)
+	view.add_child(page)
+	var flat := await _seen(view, 10)
+	var lamp := PointLight2D.new()
+	lamp.texture = page.texture
+	lamp.position = Vector2(100, 100)
+	lamp.color = Color(0.2, 0.9, 0.3)
+	lamp.blend_mode = Light2D.BLEND_MODE_MIX
+	view.add_child(lamp)
+	await _effect("2D lamp", flat)
+	var lit := await _seen(view, 10)
+	var post := LightOccluder2D.new()
+	post.occluder = OccluderPolygon2D.new()
+	post.occluder.polygon = PackedVector2Array([Vector2(130, 130), Vector2(160, 130), Vector2(160, 160), Vector2(130, 160)])
+	post.sdf_collision = true
+	lamp.shadow_enabled = true
+	view.add_child(post)
+	await _effect("2D shadow", lit)
+	var sun := DirectionalLight2D.new()
+	sun.shadow_enabled = true
+	sun.rotation = 0.5
+	sun.color = Color(0.9, 0.2, 0.2)
+	sun.blend_mode = Light2D.BLEND_MODE_MIX
+	lamp.visible = false
+	view.add_child(sun)
+	await _effect("2D sun", flat)
+	sun.visible = false
+	var far := Shader.new()
+	far.code = "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(vec3(clamp(texture_sdf(screen_uv_to_sdf(SCREEN_UV)) / 200.0, 0.0, 1.0)), 1.0); }\n"
+	var reader := ShaderMaterial.new()
+	reader.shader = far
+	page.material = reader
+	await _effect("2D distances", flat)
+	print("CHECK effects: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+
+func _effect(title: String, without: PackedByteArray, frames := 20, least := 0.3) -> void:
+	await _seen(view, 10)
+	var picture := await _seen(view, frames)
+	var apart := _apart(picture, without)
+	if apart < least:
+		wrong += 1
+	print("CHECK effects: %s%s: %.2f from the picture without it, %s" % ["" if apart >= least else "WRONG, ", title, apart, _sum(picture)])
 
 # Where the thing or its shade is: what does each dot of this picture show?
 func _dots(picture: PackedByteArray, shaded: PackedByteArray, unshaded: PackedByteArray, without: PackedByteArray) -> Dictionary:

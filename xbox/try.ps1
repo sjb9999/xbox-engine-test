@@ -1,5 +1,5 @@
 # Starts the packed app on this (throwaway) build machine, several times, and prints its log. No GPU here: the software adapter draws.
-param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets", "check=lamps", "check=programs"), [int]$Seconds = 75)
+param([string]$Package, [string[]]$Words = @("keep", "", "split", "stall=signal", "stall=stop", "", "check=layers", "check=sets", "check=lamps", "check=programs", "check=leave", "check=effects"), [int]$Seconds = 75)
 $ErrorActionPreference = "Stop"
 Import-Certificate -FilePath "$Package\XboxEngineTest.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 $libs = Get-ChildItem $Package -Filter "*VCLibs*" | Select-Object -First 1
@@ -13,10 +13,10 @@ foreach ($word in $Words) {
   "`n===== options.txt: '$word'"
   Set-Content -Path "$state\options.txt" -Value $word -Encoding ascii
   # After a start that ended early the next one uses Mobile, which has no clusters: that check asks for Forward+.
-  if ($word -in "check=lamps", "check=programs") { Set-Content -Path "$state\renderer.txt" -Value "forward_plus" -Encoding ascii } else { Remove-Item "$state\renderer.txt" -ErrorAction SilentlyContinue }
+  if ($word -in "check=lamps", "check=programs", "check=leave", "check=effects") { Set-Content -Path "$state\renderer.txt" -Value "forward_plus" -Encoding ascii } else { Remove-Item "$state\renderer.txt" -ErrorAction SilentlyContinue }
   $started = Get-Date
   Start-Process explorer.exe "shell:AppsFolder\$family!App"
-  Start-Sleep -Seconds $(if ($word -eq "check=programs") { 2 * $Seconds } else { $Seconds })
+  Start-Sleep -Seconds $(if ($word -in "check=programs", "check=leave") { 3 * $Seconds } elseif ($word -eq "check=lamps") { 2 * $Seconds } else { $Seconds })
   $app = Get-Process -Name game -ErrorAction SilentlyContinue
   if ($word -eq "stall=stop") {
     "--- The run before the last one ($($started.ToString("HH:mm:ss")); running now since $($app.StartTime)):"
@@ -27,7 +27,7 @@ foreach ($word in $Words) {
   "Running: $([bool]$app), processor seconds: $($app.CPU)"
   # The software adapter takes its time, so of the slow pictures only those not waiting for it are of interest.
   Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK|renderer|Pipeline store|GPU|option|  submission|Rendering thread|sound|XAudio2|REFUSED|failed|ERROR|frames drawn|Main::" -and $_ -notmatch "took \d+ ms:( pipelines \d \(\d+\))?( tasks \d \(\d+\))?( memory \d+ \(\d+\))? GPU" } | Select-Object -First 110
-  if ($word -like "check=*") { "--- Its last CHECK lines:"; Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK" } | Select-Object -Last 40 }
+  if ($word -like "check=*") { "--- Its last CHECK lines:"; Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match "CHECK" } | Select-Object -Last 60 }
   if (-not $app) {
     "--- It ended by itself. The end of its log:"
     Get-Content "$state\uwp_boot.log" -ErrorAction SilentlyContinue -Tail 12
