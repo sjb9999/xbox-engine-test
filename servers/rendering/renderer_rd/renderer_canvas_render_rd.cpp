@@ -998,6 +998,80 @@ void RendererCanvasRenderRD::_update_shadow_atlas() {
 	}
 }
 
+void RendererCanvasRenderRD::_initialize_shadow_render() {
+	Vector<String> versions;
+	versions.push_back("\n#define MODE_SHADOW\n"); // Shadow.
+	versions.push_back("\n#define MODE_SHADOW\n#define POSITIONAL_SHADOW\n"); // Positional shadow.
+	versions.push_back("\n#define MODE_SDF\n"); // SDF.
+	shadow_render.shader.initialize(versions);
+
+	{
+		Vector<RD::AttachmentFormat> attachments;
+
+		RD::AttachmentFormat af_color;
+		af_color.format = RD::DATA_FORMAT_R32_SFLOAT;
+		af_color.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+
+		attachments.push_back(af_color);
+
+		RD::AttachmentFormat af_depth;
+		af_depth.format = RD::DATA_FORMAT_D32_SFLOAT;
+		af_depth.usage_flags = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+		attachments.push_back(af_depth);
+
+		shadow_render.framebuffer_format = RD::get_singleton()->framebuffer_format_create(attachments);
+	}
+
+	{
+		Vector<RD::AttachmentFormat> attachments;
+
+		RD::AttachmentFormat af_color;
+		af_color.format = RD::DATA_FORMAT_R8_UNORM;
+		af_color.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+
+		attachments.push_back(af_color);
+
+		shadow_render.sdf_framebuffer_format = RD::get_singleton()->framebuffer_format_create(attachments);
+	}
+
+	//pipelines
+	Vector<RD::VertexAttribute> vf;
+	RD::VertexAttribute vd;
+	vd.format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+	vd.stride = sizeof(float) * 3;
+	vd.location = 0;
+	vd.offset = 0;
+	vf.push_back(vd);
+	shadow_render.vertex_format = RD::get_singleton()->vertex_format_create(vf);
+
+	vd.format = RD::DATA_FORMAT_R32G32_SFLOAT;
+	vd.stride = sizeof(float) * 2;
+
+	vf.write[0] = vd;
+	shadow_render.sdf_vertex_format = RD::get_singleton()->vertex_format_create(vf);
+
+	shadow_render.shader_version = shadow_render.shader.version_create();
+
+	for (int i = 0; i < 2; i++) {
+		RD::PipelineRasterizationState rs;
+		RD::PipelineDepthStencilState ds;
+		ds.enable_depth_write = true;
+		ds.enable_depth_test = true;
+		ds.depth_compare_operator = RD::COMPARE_OP_LESS;
+		shadow_render.render_pipelines[i] = RD::get_singleton()->render_pipeline_create(shadow_render.shader.version_get_shader(shadow_render.shader_version, ShadowRenderMode(i)), shadow_render.framebuffer_format, shadow_render.vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rs, RD::PipelineMultisampleState(), ds, RD::PipelineColorBlendState::create_disabled(), 0);
+	}
+
+	for (int i = 0; i < 2; i++) {
+		shadow_render.sdf_render_pipelines[i] = RD::get_singleton()->render_pipeline_create(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_SDF), shadow_render.sdf_framebuffer_format, shadow_render.sdf_vertex_format, i == 0 ? RD::RENDER_PRIMITIVE_TRIANGLES : RD::RENDER_PRIMITIVE_LINES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
+	}
+
+	// Unload shader modules to save memory.
+	RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_DIRECTIONAL_SHADOW));
+	RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_POSITIONAL_SHADOW));
+	RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_SDF));
+}
+
 void RendererCanvasRenderRD::_update_occluder_buffer(uint32_t p_size) {
 	bool needs_update = state.shadow_occluder_buffer.is_null();
 
@@ -1026,6 +1100,10 @@ void RendererCanvasRenderRD::_update_occluder_buffer(uint32_t p_size) {
 }
 
 void RendererCanvasRenderRD::light_update_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_near, float p_far, LightOccluderInstance *p_occluders, const Rect2 &p_light_rect) {
+	if (shadow_render.shader_version.is_null()) {
+		_initialize_shadow_render();
+	}
+
 	CanvasLight *cl = canvas_light_owner.get_or_null(p_rid);
 	ERR_FAIL_COND(!cl->shadow.enabled);
 
@@ -1131,6 +1209,10 @@ void RendererCanvasRenderRD::light_update_shadow(RID p_rid, int p_shadow_index, 
 }
 
 void RendererCanvasRenderRD::light_update_directional_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_cull_distance, const Rect2 &p_clip_rect, LightOccluderInstance *p_occluders) {
+	if (shadow_render.shader_version.is_null()) {
+		_initialize_shadow_render();
+	}
+
 	CanvasLight *cl = canvas_light_owner.get_or_null(p_rid);
 	ERR_FAIL_COND(!cl->shadow.enabled);
 
@@ -1211,6 +1293,10 @@ void RendererCanvasRenderRD::light_update_directional_shadow(RID p_rid, int p_sh
 }
 
 void RendererCanvasRenderRD::render_sdf(RID p_render_target, LightOccluderInstance *p_occluders) {
+	if (shadow_render.shader_version.is_null()) {
+		_initialize_shadow_render();
+	}
+
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
 	RID fb = texture_storage->render_target_get_sdf_framebuffer(p_render_target);
@@ -1284,6 +1370,10 @@ RID RendererCanvasRenderRD::occluder_polygon_create() {
 }
 
 void RendererCanvasRenderRD::occluder_polygon_set_shape(RID p_occluder, const Vector<Vector2> &p_points, bool p_closed) {
+	if (shadow_render.shader_version.is_null()) {
+		_initialize_shadow_render();
+	}
+
 	OccluderPolygon *oc = occluder_polygon_owner.get_or_null(p_occluder);
 	ERR_FAIL_NULL(oc);
 
@@ -1850,78 +1940,8 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		shader.compiler.initialize(actions);
 	}
 
-	{ //shadow rendering
-		Vector<String> versions;
-		versions.push_back("\n#define MODE_SHADOW\n"); // Shadow.
-		versions.push_back("\n#define MODE_SHADOW\n#define POSITIONAL_SHADOW\n"); // Positional shadow.
-		versions.push_back("\n#define MODE_SDF\n"); // SDF.
-		shadow_render.shader.initialize(versions);
-
-		{
-			Vector<RD::AttachmentFormat> attachments;
-
-			RD::AttachmentFormat af_color;
-			af_color.format = RD::DATA_FORMAT_R32_SFLOAT;
-			af_color.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
-
-			attachments.push_back(af_color);
-
-			RD::AttachmentFormat af_depth;
-			af_depth.format = RD::DATA_FORMAT_D32_SFLOAT;
-			af_depth.usage_flags = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-
-			attachments.push_back(af_depth);
-
-			shadow_render.framebuffer_format = RD::get_singleton()->framebuffer_format_create(attachments);
-		}
-
-		{
-			Vector<RD::AttachmentFormat> attachments;
-
-			RD::AttachmentFormat af_color;
-			af_color.format = RD::DATA_FORMAT_R8_UNORM;
-			af_color.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
-
-			attachments.push_back(af_color);
-
-			shadow_render.sdf_framebuffer_format = RD::get_singleton()->framebuffer_format_create(attachments);
-		}
-
-		//pipelines
-		Vector<RD::VertexAttribute> vf;
-		RD::VertexAttribute vd;
-		vd.format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
-		vd.stride = sizeof(float) * 3;
-		vd.location = 0;
-		vd.offset = 0;
-		vf.push_back(vd);
-		shadow_render.vertex_format = RD::get_singleton()->vertex_format_create(vf);
-
-		vd.format = RD::DATA_FORMAT_R32G32_SFLOAT;
-		vd.stride = sizeof(float) * 2;
-
-		vf.write[0] = vd;
-		shadow_render.sdf_vertex_format = RD::get_singleton()->vertex_format_create(vf);
-
-		shadow_render.shader_version = shadow_render.shader.version_create();
-
-		for (int i = 0; i < 2; i++) {
-			RD::PipelineRasterizationState rs;
-			RD::PipelineDepthStencilState ds;
-			ds.enable_depth_write = true;
-			ds.enable_depth_test = true;
-			ds.depth_compare_operator = RD::COMPARE_OP_LESS;
-			shadow_render.render_pipelines[i] = RD::get_singleton()->render_pipeline_create(shadow_render.shader.version_get_shader(shadow_render.shader_version, ShadowRenderMode(i)), shadow_render.framebuffer_format, shadow_render.vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rs, RD::PipelineMultisampleState(), ds, RD::PipelineColorBlendState::create_disabled(), 0);
-		}
-
-		for (int i = 0; i < 2; i++) {
-			shadow_render.sdf_render_pipelines[i] = RD::get_singleton()->render_pipeline_create(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_SDF), shadow_render.sdf_framebuffer_format, shadow_render.sdf_vertex_format, i == 0 ? RD::RENDER_PRIMITIVE_TRIANGLES : RD::RENDER_PRIMITIVE_LINES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
-		}
-
-		// Unload shader modules to save memory.
-		RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_DIRECTIONAL_SHADOW));
-		RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_POSITIONAL_SHADOW));
-		RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_SDF));
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		_initialize_shadow_render();
 	}
 
 	{ //bindings
@@ -3376,8 +3396,10 @@ RendererCanvasRenderRD::~RendererCanvasRenderRD() {
 
 	//shadow rendering
 	{
-		shadow_render.shader.version_free(shadow_render.shader_version);
-		//this will also automatically clear all pipelines
+		if (shadow_render.shader_version.is_valid()) {
+			shadow_render.shader.version_free(shadow_render.shader_version);
+			//this will also automatically clear all pipelines
+		}
 		RD::get_singleton()->free_rid(state.shadow_sampler);
 	}
 

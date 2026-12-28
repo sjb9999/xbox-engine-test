@@ -182,6 +182,8 @@ private:
 	float sss_scale = 0.05;
 	float sss_depth_scale = 0.01;
 
+	void _initialize_sss();
+
 	/* SS Downsampler */
 
 	struct SSEffectsDownsamplePushConstant {

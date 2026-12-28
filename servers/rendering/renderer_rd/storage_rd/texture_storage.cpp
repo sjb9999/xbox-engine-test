@@ -31,6 +31,7 @@
 #include "texture_storage.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -618,22 +619,8 @@ TextureStorage::TextureStorage() {
 		}
 	}
 
-	{
-		Vector<String> sdf_modes;
-		sdf_modes.push_back("\n#define MODE_LOAD\n");
-		sdf_modes.push_back("\n#define MODE_LOAD_SHRINK\n");
-		sdf_modes.push_back("\n#define MODE_PROCESS\n");
-		sdf_modes.push_back("\n#define MODE_PROCESS_OPTIMIZED\n");
-		sdf_modes.push_back("\n#define MODE_STORE\n");
-		sdf_modes.push_back("\n#define MODE_STORE_SHRINK\n");
-
-		rt_sdf.shader.initialize(sdf_modes);
-
-		rt_sdf.shader_version = rt_sdf.shader.version_create();
-
-		for (int i = 0; i < RenderTargetSDF::SHADER_MAX; i++) {
-			rt_sdf.pipelines[i] = RD::get_singleton()->compute_pipeline_create(rt_sdf.shader.version_get_shader(rt_sdf.shader_version, i));
-		}
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		_initialize_rt_sdf();
 	}
 
 	// Initialize texture placeholder data for the `texture_*_placeholder_initialize()` methods.
@@ -663,8 +650,28 @@ TextureStorage::TextureStorage() {
 	}
 }
 
+void TextureStorage::_initialize_rt_sdf() {
+	Vector<String> sdf_modes;
+	sdf_modes.push_back("\n#define MODE_LOAD\n");
+	sdf_modes.push_back("\n#define MODE_LOAD_SHRINK\n");
+	sdf_modes.push_back("\n#define MODE_PROCESS\n");
+	sdf_modes.push_back("\n#define MODE_PROCESS_OPTIMIZED\n");
+	sdf_modes.push_back("\n#define MODE_STORE\n");
+	sdf_modes.push_back("\n#define MODE_STORE_SHRINK\n");
+
+	rt_sdf.shader.initialize(sdf_modes);
+
+	rt_sdf.shader_version = rt_sdf.shader.version_create();
+
+	for (int i = 0; i < RenderTargetSDF::SHADER_MAX; i++) {
+		rt_sdf.pipelines[i] = RD::get_singleton()->compute_pipeline_create(rt_sdf.shader.version_get_shader(rt_sdf.shader_version, i));
+	}
+}
+
 TextureStorage::~TextureStorage() {
-	rt_sdf.shader.version_free(rt_sdf.shader_version);
+	if (rt_sdf.shader_version.is_valid()) {
+		rt_sdf.shader.version_free(rt_sdf.shader_version);
+	}
 
 	free_decal_data();
 
@@ -4889,6 +4896,10 @@ RID TextureStorage::render_target_get_sdf_texture(RID p_render_target) {
 }
 
 void TextureStorage::_render_target_allocate_sdf(RenderTarget *rt) {
+	if (rt_sdf.shader_version.is_null()) {
+		_initialize_rt_sdf();
+	}
+
 	ERR_FAIL_COND(rt->sdf_buffer_write_fb.is_valid());
 	if (rt->sdf_buffer_read.is_valid()) {
 		RD::get_singleton()->free_rid(rt->sdf_buffer_read);

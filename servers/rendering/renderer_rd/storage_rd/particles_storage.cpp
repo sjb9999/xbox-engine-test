@@ -30,6 +30,7 @@
 
 #include "particles_storage.h"
 
+#include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/effects/sort_effects.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -162,28 +163,32 @@ void process() {
 		particles_shader.base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, particles_shader.default_shader_rd, BASE_UNIFORM_SET);
 	}
 
-	{
-		Vector<String> copy_modes;
-		for (int i = 0; i <= ParticlesShader::MAX_USERDATAS; i++) {
-			if (i == 0) {
-				copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n");
-				copy_modes.push_back("\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n");
-				copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n");
-			} else {
-				copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT " + itos(i) + "\n");
-				copy_modes.push_back("\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT " + itos(i) + "\n");
-				copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT " + itos(i) + "\n");
-			}
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		_initialize_copy_shader();
+	}
+}
+
+void ParticlesStorage::_initialize_copy_shader() {
+	Vector<String> copy_modes;
+	for (int i = 0; i <= ParticlesShader::MAX_USERDATAS; i++) {
+		if (i == 0) {
+			copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n");
+			copy_modes.push_back("\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n");
+			copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n");
+		} else {
+			copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n#define USERDATA_COUNT " + itos(i) + "\n");
+			copy_modes.push_back("\n#define MODE_FILL_SORT_BUFFER\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT " + itos(i) + "\n");
+			copy_modes.push_back("\n#define MODE_FILL_INSTANCES\n#define USE_SORT_BUFFER\n#define USERDATA_COUNT " + itos(i) + "\n");
 		}
+	}
 
-		particles_shader.copy_shader.initialize(copy_modes);
+	particles_shader.copy_shader.initialize(copy_modes);
 
-		particles_shader.copy_shader_version = particles_shader.copy_shader.version_create();
+	particles_shader.copy_shader_version = particles_shader.copy_shader.version_create();
 
-		for (int i = 0; i <= ParticlesShader::MAX_USERDATAS; i++) {
-			for (int j = 0; j < ParticlesShader::COPY_MODE_MAX; j++) {
-				particles_shader.copy_pipelines[i][j].create_compute_pipeline(particles_shader.copy_shader.version_get_shader(particles_shader.copy_shader_version, i * ParticlesShader::COPY_MODE_MAX + j));
-			}
+	for (int i = 0; i <= ParticlesShader::MAX_USERDATAS; i++) {
+		for (int j = 0; j < ParticlesShader::COPY_MODE_MAX; j++) {
+			particles_shader.copy_pipelines[i][j].create_compute_pipeline(particles_shader.copy_shader.version_get_shader(particles_shader.copy_shader_version, i * ParticlesShader::COPY_MODE_MAX + j));
 		}
 	}
 }
@@ -195,7 +200,9 @@ ParticlesStorage::~ParticlesStorage() {
 		}
 	}
 
-	particles_shader.copy_shader.version_free(particles_shader.copy_shader_version);
+	if (particles_shader.copy_shader_version.is_valid()) {
+		particles_shader.copy_shader.version_free(particles_shader.copy_shader_version);
+	}
 
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	material_storage->material_free(particles_shader.default_material);
@@ -1353,6 +1360,10 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 }
 
 void ParticlesStorage::_particles_update_buffers(Particles *particles) {
+	if (particles_shader.copy_shader_version.is_null()) {
+		_initialize_copy_shader(); // Everything else that uses it comes after this.
+	}
+
 	uint32_t userdata_count = 0;
 
 	if (particles->process_material.is_valid()) {

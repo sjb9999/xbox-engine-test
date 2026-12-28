@@ -501,6 +501,10 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	if (can_use_effects && using_dof) {
+		if (bokeh_dof == nullptr) {
+			bokeh_dof = memnew(RendererRD::BokehDOF(!can_use_storage));
+		}
+
 		RENDER_TIMESTAMP("Depth of Field");
 		RD::get_singleton()->draw_command_begin_label("DOF");
 
@@ -1866,7 +1870,9 @@ void RendererSceneRenderRD::init() {
 		}
 	}
 
-	bokeh_dof = memnew(RendererRD::BokehDOF(!can_use_storage));
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		bokeh_dof = memnew(RendererRD::BokehDOF(!can_use_storage));
+	}
 	copy_effects = memnew(RendererRD::CopyEffects(raster_effects));
 	debug_effects = memnew(RendererRD::DebugEffects);
 	luminance = memnew(RendererRD::Luminance(!can_use_storage));

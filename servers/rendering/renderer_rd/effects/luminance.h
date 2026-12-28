@@ -42,6 +42,9 @@ namespace RendererRD {
 class Luminance {
 private:
 	bool prefer_raster_effects;
+	bool initialized = false;
+
+	void _initialize();
 
 	enum LuminanceReduceMode {
 		LUMINANCE_REDUCE_READ,

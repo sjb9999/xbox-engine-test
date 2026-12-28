@@ -2616,6 +2616,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		} else if (using_taa) {
 			RD::get_singleton()->draw_command_begin_label("TAA");
 			RENDER_TIMESTAMP("TAA");
+			if (taa == nullptr) {
+				taa = memnew(RendererRD::TAA);
+			}
 			taa->process(rb, rb->get_base_data_format(), p_render_data->scene_data->z_near, p_render_data->scene_data->z_far);
 			RD::get_singleton()->draw_command_end_label();
 		}
@@ -5391,7 +5394,9 @@ RenderForwardClustered::RenderForwardClustered() {
 	_update_shader_quality_settings();
 	_update_global_pipeline_data_requirements_from_project();
 
-	taa = memnew(RendererRD::TAA);
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		taa = memnew(RendererRD::TAA);
+	}
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	ss_effects = memnew(RendererRD::SSEffects);
 #ifdef METAL_MFXTEMPORAL_ENABLED

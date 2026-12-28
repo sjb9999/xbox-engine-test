@@ -3695,6 +3695,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/use_zstd_compression", true);
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/strip_debug", false);
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/strip_debug.release", true);
+	GLOBAL_DEF_RST("rendering/shader_compiler/effects_at_first_use", false);
 	GLOBAL_DEF("rendering/shader_compiler/leave_out_unshown_elements", false);
 	GLOBAL_DEF("rendering/shader_compiler/measured_only", false);
 

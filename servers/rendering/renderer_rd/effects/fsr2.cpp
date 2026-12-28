@@ -30,6 +30,7 @@
 
 #include "fsr2.h"
 
+#include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 
@@ -785,7 +786,11 @@ FSR2Effect::FSR2Effect() {
 	ERR_FAIL_COND(device.linear_clamp_sampler.is_null());
 
 	// The pipelines are created in the background from now on, instead of all of them in the first frame that needs them.
+	const bool only_used = GLOBAL_GET("rendering/shader_compiler/effects_at_first_use");
 	for (uint32_t i = 0; i < FFX_FSR2_PASS_COUNT; i++) {
+		if (only_used && (i == FFX_FSR2_PASS_GENERATE_REACTIVE || i == FFX_FSR2_PASS_TCR_AUTOGENERATE)) {
+			continue; // upscale() never asks for these.
+		}
 		device.passes[i].pipeline.task = WorkerThreadPool::get_singleton()->add_template_task(this, &FSR2Effect::_create_pass_pipeline, i, true, "PipelineCompilation");
 	}
 }

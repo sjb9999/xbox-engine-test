@@ -30,6 +30,7 @@
 
 #include "luminance.h"
 
+#include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
@@ -38,6 +39,14 @@ using namespace RendererRD;
 
 Luminance::Luminance(bool p_prefer_raster_effects) {
 	prefer_raster_effects = p_prefer_raster_effects;
+
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		_initialize();
+	}
+}
+
+void Luminance::_initialize() {
+	initialized = true;
 
 	if (prefer_raster_effects) {
 		Vector<String> luminance_reduce_modes;
@@ -72,6 +81,10 @@ Luminance::Luminance(bool p_prefer_raster_effects) {
 }
 
 Luminance::~Luminance() {
+	if (!initialized) {
+		return;
+	}
+
 	if (prefer_raster_effects) {
 		luminance_reduce_raster.shader.version_free(luminance_reduce_raster.shader_version);
 	} else {
@@ -157,6 +170,10 @@ RID Luminance::get_current_luminance_buffer(Ref<RenderSceneBuffersRD> p_render_b
 }
 
 void Luminance::luminance_reduction(RID p_source_texture, const Size2i p_source_size, Ref<LuminanceBuffers> p_luminance_buffers, float p_min_luminance, float p_max_luminance, float p_adjust, bool p_set) {
+	if (!initialized) {
+		_initialize();
+	}
+
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();

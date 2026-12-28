@@ -347,19 +347,23 @@ SSEffects::SSEffects() {
 	sss_scale = GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_scale");
 	sss_depth_scale = GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_depth_scale");
 
-	{
-		Vector<String> sss_modes;
-		sss_modes.push_back("\n#define USE_11_SAMPLES\n");
-		sss_modes.push_back("\n#define USE_17_SAMPLES\n");
-		sss_modes.push_back("\n#define USE_25_SAMPLES\n");
+	if (!GLOBAL_GET("rendering/shader_compiler/effects_at_first_use")) {
+		_initialize_sss();
+	}
+}
 
-		sss.shader.initialize(sss_modes);
+void SSEffects::_initialize_sss() {
+	Vector<String> sss_modes;
+	sss_modes.push_back("\n#define USE_11_SAMPLES\n");
+	sss_modes.push_back("\n#define USE_17_SAMPLES\n");
+	sss_modes.push_back("\n#define USE_25_SAMPLES\n");
 
-		sss.shader_version = sss.shader.version_create();
+	sss.shader.initialize(sss_modes);
 
-		for (int i = 0; i < SUBSURFACE_SCATTERING_MODE_MAX; i++) {
-			sss.pipelines[i].create_compute_pipeline(sss.shader.version_get_shader(sss.shader_version, i));
-		}
+	sss.shader_version = sss.shader.version_create();
+
+	for (int i = 0; i < SUBSURFACE_SCATTERING_MODE_MAX; i++) {
+		sss.pipelines[i].create_compute_pipeline(sss.shader.version_get_shader(sss.shader_version, i));
 	}
 }
 
@@ -491,7 +495,9 @@ SSEffects::~SSEffects() {
 			sss.pipelines[i].free();
 		}
 
-		sss.shader.version_free(sss.shader_version);
+		if (sss.shader_version.is_valid()) {
+			sss.shader.version_free(sss.shader_version);
+		}
 	}
 
 	singleton = nullptr;
@@ -1743,6 +1749,10 @@ void SSEffects::sss_set_scale(float p_scale, float p_depth_scale) {
 }
 
 void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size) {
+	if (sss.shader_version.is_null()) {
+		_initialize_sss();
+	}
+
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
