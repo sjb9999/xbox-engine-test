@@ -435,6 +435,8 @@ func _leave() -> void:
 		return
 	ProjectSettings.set_setting(SHOWN, 0)
 	environment.volumetric_fog_density = 0.08
+	# (Not smoothed over time: two pictures of the same have to be the same.)
+	environment.volumetric_fog_temporal_reprojection_enabled = false
 	for only: bool in [false, true]:
 		ProjectSettings.set_setting(ONLY, only)
 		for mist: bool in [true, false]:
@@ -442,10 +444,8 @@ func _leave() -> void:
 			for kind: String in KINDS:
 				var thing := _thing(kind)
 				thing.visible = true
-				# (Fog in the air is smoothed over time: it has to come to rest, and how far two pictures of the same are apart is the measure.)
 				ProjectSettings.set_setting(LEAVE, false)
-				for i in 5 if mist else 1:
-					await _settled()
+				await _settled()
 				var before := await _settled()
 				ProjectSettings.set_setting(LEAVE, true)
 				var without := await _settled()
@@ -453,7 +453,7 @@ func _leave() -> void:
 				var after := await _settled()
 				var apart := maxf(_apart(without, before), _apart(without, after))
 				var same := _apart(before, after)
-				_say(apart <= same + 0.02, "%s%s%s: %.3f from the picture with the code, two of those are %.3f apart" % [kind, " in mist" if mist else "", ", no ubershaders" if only else "", apart, same])
+				_say(apart <= same + 0.001, "%s%s%s: %.4f from the picture with the code, two of those are %.4f apart" % [kind, " in mist" if mist else "", ", no ubershaders" if only else "", apart, same])
 				thing.free()
 	environment.volumetric_fog_enabled = false
 	# There and back: new pipelines the first time only.
