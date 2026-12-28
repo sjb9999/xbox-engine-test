@@ -16,7 +16,7 @@ foreach ($word in $Words) {
   if ($word -in "check=lamps", "check=programs", "check=leave", "check=effects") { Set-Content -Path "$state\renderer.txt" -Value "forward_plus" -Encoding ascii } else { Remove-Item "$state\renderer.txt" -ErrorAction SilentlyContinue }
   $started = Get-Date
   Start-Process explorer.exe "shell:AppsFolder\$family!App"
-  Start-Sleep -Seconds $(if ($word -in "check=programs", "check=leave") { 3 * $Seconds } elseif ($word -eq "check=lamps") { 2 * $Seconds } else { $Seconds })
+  Start-Sleep -Seconds $(if ($word -in "check=programs", "check=leave", "check=effects") { 4 * $Seconds } elseif ($word -eq "check=lamps") { 2 * $Seconds } else { $Seconds })
   $app = Get-Process -Name game -ErrorAction SilentlyContinue
   if ($word -eq "stall=stop") {
     "--- The run before the last one ($($started.ToString("HH:mm:ss")); running now since $($app.StartTime)):"
