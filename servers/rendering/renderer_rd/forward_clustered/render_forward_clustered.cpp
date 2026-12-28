@@ -2139,6 +2139,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
 
+	// Read once, since they can be set at any time: the pipelines asked for first have to be the ones that are drawn with.
+	const bool leave_out_unshown_elements = GLOBAL_GET_CACHED(bool, "rendering/shader_compiler/leave_out_unshown_elements");
+	const uint32_t shown_elements = GLOBAL_GET_CACHED(uint32_t, "rendering/limits/cluster_builder/shown_elements");
+
 	MissingPipeline missing_pipeline = MISSING_PIPELINE_WAIT;
 	if (specialized_only && rb_data.is_valid() && !is_reflection_probe) {
 		// Find out what isn't ready in any of its passes before the first of them, so that it's left out of them all: something in
@@ -2152,6 +2156,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		_get_light_specialization(p_render_data, directional_soft_shadows, area_lights);
 		SceneShaderForwardClustered::ShaderSpecialization color_specialization = base_specialization;
 		color_specialization.cluster_has_area_light = area_lights;
+		if (leave_out_unshown_elements) {
+			_leave_out_unshown_elements(shown_elements, color_specialization);
+		}
 
 		// The same flags as in the passes below.
 		const uint32_t mark_opaque_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
@@ -2248,6 +2255,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
+	}
+	if (leave_out_unshown_elements) {
+		// Only from here on, so that the depth and shadow pipelines stay the same.
+		_leave_out_unshown_elements(shown_elements, base_specialization);
 	}
 
 	RENDER_TIMESTAMP("Render Opaque Pass");
@@ -4731,6 +4742,13 @@ static RD::FramebufferFormatID _get_reflection_probe_depth_framebuffer_format_fo
 bool RenderForwardClustered::_is_specialized_only_requested() {
 	// Not if the main thread renders, since it can't start a low priority task by itself when it has to wait for it.
 	return OS::get_singleton()->is_separate_thread_rendering_enabled() && GLOBAL_GET_CACHED(bool, "rendering/shader_compiler/measured_only");
+}
+
+void RenderForwardClustered::_leave_out_unshown_elements(uint32_t p_shown_elements, SceneShaderForwardClustered::ShaderSpecialization &r_specialization) {
+	r_specialization.leave_out_omni_lights = !(p_shown_elements & (1 << ClusterBuilderRD::ELEMENT_TYPE_OMNI_LIGHT));
+	r_specialization.leave_out_spot_lights = !(p_shown_elements & (1 << ClusterBuilderRD::ELEMENT_TYPE_SPOT_LIGHT));
+	r_specialization.leave_out_decals = !(p_shown_elements & (1 << ClusterBuilderRD::ELEMENT_TYPE_DECAL));
+	r_specialization.leave_out_reflection_probes = !(p_shown_elements & (1 << ClusterBuilderRD::ELEMENT_TYPE_REFLECTION_PROBE));
 }
 
 void RenderForwardClustered::_update_specialized_only() {

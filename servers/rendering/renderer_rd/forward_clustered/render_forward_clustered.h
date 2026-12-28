@@ -671,6 +671,7 @@ private:
 	uint64_t skipped_draws_before_frame = 0;
 
 	static bool _is_specialized_only_requested();
+	static void _leave_out_unshown_elements(uint32_t p_shown_elements, SceneShaderForwardClustered::ShaderSpecialization &r_specialization);
 	void _update_specialized_only();
 	void _get_light_specialization(const RenderDataRD *p_render_data, bool &r_directional_soft_shadows, bool &r_area_lights) const;
 

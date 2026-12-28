@@ -3437,6 +3437,11 @@
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/use_zstd_compression" type="bool" setter="" getter="" default="true">
 		</member>
+		<member name="rendering/shader_compiler/leave_out_unshown_elements" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the code for [OmniLight3D], [SpotLight3D], [Decal] and [ReflectionProbe] is left out of the scene's color pipelines, each of them unless [member rendering/limits/cluster_builder/shown_elements] has it. Such pipelines take less time to compile. What's drawn is the same.
+			It can be changed while the project runs, with [method set_setting], and counts from the next frame on. Changing it, or changing [member rendering/limits/cluster_builder/shown_elements] while it's [code]true[/code], needs new color pipelines for everything that's drawn, so do that behind a loading screen. Those for depth and shadows stay the same, and pipelines compiled before are kept until the project is closed.
+			[b]Note:[/b] This setting is only effective when using the Forward+ rendering method, not Mobile and Compatibility.
+		</member>
 		<member name="rendering/shader_compiler/measured_only" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the Forward+ renderer doesn't compile ubershader pipelines, which takes most of the time spent on pipelines. Whatever has no specialized pipeline yet is left out of the picture until that's compiled in the background, instead of being drawn with the ubershader. See [constant RenderingServer.RENDERING_INFO_SKIPPED_DRAWS_IN_FRAME]. Reflection probes and the shadows of lights that aren't directional are kept once they're drawn, so they wait for the specialized pipeline.
 			Something that changes the pipelines of the whole scene (such as MSAA, temporal upscaling, depth fog or the quality of soft shadows) makes all of it disappear for as long as they compile.

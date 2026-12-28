@@ -146,6 +146,23 @@ bool sc_cluster_has_area_light() {
 	return ((sc_packed_1() >> 5) & 1U) != 0;
 }
 
+// These are set for what's never seen, so that its code isn't compiled for the GPU (see rendering/shader_compiler/leave_out_unshown_elements).
+bool sc_leave_out_omni_lights() {
+	return ((sc_packed_1() >> 6) & 1U) != 0;
+}
+
+bool sc_leave_out_spot_lights() {
+	return ((sc_packed_1() >> 7) & 1U) != 0;
+}
+
+bool sc_leave_out_decals() {
+	return ((sc_packed_1() >> 8) & 1U) != 0;
+}
+
+bool sc_leave_out_reflection_probes() {
+	return ((sc_packed_1() >> 9) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
