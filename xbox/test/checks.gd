@@ -306,7 +306,7 @@ func _programs() -> void:
 		var thing := _thing(kind)
 		var skipped := _info(12)
 		thing.visible = true
-		var seen := {"without": 0, "with": 0, "no shade yet": 0, "neither": 0}
+		var seen := {"without": 0, "with": 0, "no shade yet": 0, "part of its shade": 0, "neither": 0}
 		var still := 0
 		var most := 0
 		for k in 300:
@@ -316,6 +316,12 @@ func _programs() -> void:
 			if _apart(picture, plain) < 0.02: which = "without"
 			elif _apart(picture, with[kind]) < 0.02: which = "with"
 			elif _apart(picture, unshaded[kind]) < 0.02: which = "no shade yet"
+			if which == "neither":
+				# The sun has a shadow map for each distance. A pipeline can arrive between two of them: then part of the shade is there.
+				var dots := _dots(picture, with[kind], unshaded[kind], plain)
+				if dots["shaded"] > 0 and dots["unshaded"] > 0 and dots["gone"] + dots["other"] < 16:
+					which = "part of its shade"
+				print("CHECK programs: %s, picture %d, %.2f from with, %.2f from no shade, %.2f from without, %d left out: %s" % [kind, k, _apart(picture, with[kind]), _apart(picture, unshaded[kind]), _apart(picture, plain), _info(12) - before, dots])
 			seen[which] += 1
 			most = maxi(most, _info(11))
 			still = still + 1 if which == "with" and _info(12) == before and _info(13) == 0 else 0
@@ -324,11 +330,17 @@ func _programs() -> void:
 		_say(seen["neither"] == 0 and still >= 4 and _info(12) > skipped and _info(11) == 0, "%s turns up: pictures %s, %d left out in all, %d at most in one" % [kind, seen, _info(12) - skipped, most])
 		thing.free()
 
+	var crate := _thing("solid")
+	crate.visible = true
+	await _settled()
 	var skipped := _info(12)
 	environment.fog_mode = Environment.FOG_MODE_DEPTH
 	environment.fog_enabled = true
+	var foggy := await _settled()
+	crate.visible = false
 	var away := _apart(await _settled(), fog)
-	_say(away < 0.02 and _info(12) > skipped, "fog by depth: %.2f from the picture without it, %d left out on the way" % [away, _info(12) - skipped])
+	_say(away < 0.02 and _apart(foggy, fog) > 1.0 and _info(12) > skipped, "fog by depth: %.2f from the picture without it, %d left out on the way" % [away, _info(12) - skipped])
+	crate.free()
 	environment.fog_enabled = false
 	environment.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	await _settled()
@@ -367,6 +379,20 @@ func _programs() -> void:
 	var end := await _settled()
 	_say(_apart(end, with["solid"]) < 0.02 and _info(12) == skipped and _compiled() > compiled, "off again: %.2f from the first picture, %d left out, %d ubershader pipelines" % [_apart(end, with["solid"]), _info(12) - skipped, _compiled() - compiled])
 	print("CHECK programs: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+
+# Where the thing or its shade is: what does each dot of this picture show?
+func _dots(picture: PackedByteArray, shaded: PackedByteArray, unshaded: PackedByteArray, without: PackedByteArray) -> Dictionary:
+	var dots := {"both": 0, "shaded": 0, "unshaded": 0, "gone": 0, "other": 0}
+	for k in range(0, picture.size(), 3):
+		var like: Array[bool] = []
+		for other: PackedByteArray in [shaded, unshaded, without]:
+			like.append(absi(picture[k] - other[k]) < 3 and absi(picture[k + 1] - other[k + 1]) < 3 and absi(picture[k + 2] - other[k + 2]) < 3)
+		if like[0] and like[1]: dots["both"] += 1
+		elif like[0]: dots["shaded"] += 1
+		elif like[1]: dots["unshaded"] += 1
+		elif like[2]: dots["gone"] += 1
+		else: dots["other"] += 1
+	return dots
 
 func _sum(picture: PackedByteArray) -> String:
 	var hash := HashingContext.new()
