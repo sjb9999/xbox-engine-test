@@ -519,11 +519,6 @@ func _effects() -> void:
 	view.use_taa = true
 	await _effect("taa", plain, 60, 0.02)
 	view.use_taa = false
-	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
-	view.scaling_3d_scale = 0.6
-	await _effect("fsr2", plain, 60, 0.1)
-	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	view.scaling_3d_scale = 1.0
 	crate.visible = false
 	var skin := MeshInstance3D.new()
 	skin.mesh = SphereMesh.new()
@@ -596,6 +591,11 @@ func _effects() -> void:
 	page.material = reader
 	await _effect("2D distances", flat)
 	print("CHECK effects: %s, %d wrong" % ["FAILED" if wrong else "passed", wrong])
+	# Last, since the software adapter of the build machines crashes in it.
+	view.disable_3d = false
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	view.scaling_3d_scale = 0.6
+	await _effect("fsr2", flat, 60)
 
 func _effect(title: String, without: PackedByteArray, frames := 20, least := 0.3) -> void:
 	await _seen(view, 10)
